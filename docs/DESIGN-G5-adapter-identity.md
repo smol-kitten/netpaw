@@ -116,3 +116,29 @@ change intents and keeps v1 Status/List. The alias becomes display-only.
 1. v1 change intents refused from 0.17; v1 Status/List kept. No v1 audit marker, no 0.18 step.
 2. netsh steps by `name=<Index>` from the start; alias in preview and audit.
 3. Managed profiles keep MAC/alias; the alias lint is for user profiles only; ENTERPRISE.md to match.
+
+## Status (as built, checked on main b3a70bd, 2026-12-08)
+Steps 2–4 are merged: 18a in #150, 18b in #151, docs in #152. The review decisions above hold as written.
+The page's PR text still says "v1 accepted for one release with an audit marker"; decision 1 replaced that
+(v1 change intents are refused from 0.17).
+
+The #150 review's three must-fix items are on main:
+1. The id is used. Tray and CLI send `AdapterId` and `AdapterMac` with the alias
+   (the `ServiceProtocol` request builders); an unreadable id or MAC travels as null, never `""`.
+2. `IntentHandler` accepts only a GUID as the id and six colon-separated hex pairs as the MAC, so
+   nothing else reaches the reply or the audit line.
+3. `ApplyPlan.For` refuses an adapter whose index is 0 or less, so no step is emitted with `name=-1`.
+
+Review nits that are on main: a v2 request whose MAC matches no live adapter refuses
+(`strictMac`); two host-facing adapters with one MAC refuse; temporary addresses carry the adapter id
+and are matched by it.
+
+Still open:
+- **netsh `name=<n>`, alias or index?** Not measured on the VM. #159 adds the review's fallback rule:
+  when another live adapter's alias equals the plan's index, the apply is refused before any step runs.
+- **Harness lines** (rename then apply, alias swap with net0 untouched, 0.16 CLI against the v2 service)
+  and the `verify-windows` apply by GUID and by old alias that step 3 names: not added yet. They need
+  the VM template (tracked separately).
+- **Exit criterion** (PLAN-v1.0 M3, "a renamed alias no longer redirects an apply, measured on the VM"):
+  not met until the harness lines run.
+
