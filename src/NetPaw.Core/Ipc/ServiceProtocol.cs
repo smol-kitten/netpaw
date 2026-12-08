@@ -13,7 +13,11 @@ namespace NetPaw.Ipc;
 public static class ServiceProtocol
 {
     public const string PipeName = "NetPaw";
-    public const int Version = 1;
+    /// <summary>G5: v2 carries the adapter identity (<see cref="ServiceRequest.AdapterId"/>); the alias is display only.</summary>
+    public const int Version = 2;
+    /// <summary>What a 0.16 client speaks. Status is still answered, so an old tray or CLI can say "upgrade"; every change
+    /// intent at this version is refused (G5 review decision 1: no alias-addressed change may reach the service).</summary>
+    public const int LegacyVersion = 1;
     public const int MaxLine = 64 * 1024;
 
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -55,20 +59,29 @@ public static class ServiceProtocol
         try { r = JsonSerializer.Deserialize<ServiceRequest>(line, Json); }
         catch (JsonException ex) { return (null, "invalid JSON: " + ex.Message); }
         if (r is null) return (null, "empty request");
-        if (r.V != Version) return (null, $"protocol version {r.V} is not supported (service speaks {Version})");
+        if (r.V is not (Version or LegacyVersion)) return (null, $"protocol version {r.V} is not supported (service speaks {Version})");
         if (!Enum.IsDefined(r.Kind) || r.Kind == RequestKind.None) return (null, "unknown request kind");
+        if (r.V == LegacyVersion && r.Kind != RequestKind.Status)
+            return (null, $"protocol v{LegacyVersion} is no longer accepted for changes: upgrade the client (service speaks v{Version})");
         return (r, null);
     }
 }
 
-public enum RequestKind { None, Status, ApplyProfile, Dhcp, Reach, ClearTemp, DeleteRoute, ResetAdapter, Renew, Release, Prefer, SetMtu, RevertLastApply, InstallUpdate, Listen }
+public enum RequestKind { None, Status, ApplyProfile, Dhcp, Reach, ClearTemp, DeleteRoute, ResetAdapter, Renew, Release, Prefer, SetMtu, RevertLastApply, InstallUpdate, Listen, ConfirmApply }
 
 /// <summary>One request: what the caller wants, never how. The service resolves the adapter against the live
 /// list, checks every value (<see cref="ProfileGuard"/>) and builds the commands itself.</summary>
 public sealed record ServiceRequest(int V, RequestKind Kind)
 {
-    /// <summary>Adapter name as Windows shows it; must match a live adapter. Null = the work adapter.</summary>
+    /// <summary>Adapter name (alias) as Windows shows it. With <see cref="AdapterId"/> it is display only; without one it must
+    /// match a live adapter (pre-v2 clients, logged). Null = the work adapter.</summary>
     public string? Adapter { get; init; }
+    /// <summary>G5 (v2): the adapter's NetCfgInstanceId ("{GUID}", <see cref="Adapters.AdapterInfo.Id"/>). Resolved against the
+    /// live list; not present = refused, never redirected to the alias. Never reaches a command line: the steps carry the
+    /// resolved adapter's interface index.</summary>
+    public string? AdapterId { get; init; }
+    /// <summary>G5 (v2): the adapter's MAC. With <see cref="AdapterId"/> a cross-check (a mismatch refuses); alone, the lookup key.</summary>
+    public string? AdapterMac { get; init; }
     /// <summary>ApplyProfile: a managed profile (from %ProgramData%) by id …</summary>
     public string? ProfileId { get; init; }
     /// <summary>… or a user's own profile, sent whole (the service has no access to the user's %APPDATA%).</summary>
@@ -89,6 +102,10 @@ public sealed record ServiceRequest(int V, RequestKind Kind)
     public bool? AllowDowngrade { get; init; }
     /// <summary>Listen: seconds to capture LLDP/CDP (10..120). The filter is fixed in the service; nothing else is captured.</summary>
     public int? Seconds { get; init; }
+    /// <summary>G4 (v2): ApplyProfile, Dhcp, Reach, RevertLastApply — ask the service to put the adapter back by itself unless a
+    /// <see cref="RequestKind.ConfirmApply"/> arrives within this many seconds (5..600; 0 or null = off). The service reverts earlier
+    /// when the applied gateway and DNS stop answering. Policy <c>CommitConfirmMinSeconds</c> raises a smaller request.</summary>
+    public int? ConfirmSeconds { get; init; }
 }
 
 public sealed record ServiceResponse(int V, bool Ok, string? Error = null, ServiceStatus? Status = null)
@@ -108,6 +125,13 @@ public sealed record ApplyReport(string Title, string Adapter, bool Success, boo
 {
     /// <summary>Keeps answers well under <see cref="ServiceProtocol.MaxLine"/>: command output is cut per step.</summary>
     public const int MaxOutput = 1024;
+    /// <summary>G4: null when no window was requested; true when the service armed one; false when it was requested but not armed (see
+    /// <see cref="ConfirmNotArmed"/>) — a script must read this, not <see cref="Success"/>, to know whether the change reverts on its own.</summary>
+    public bool? ConfirmArmed { get; init; }
+    /// <summary>G4: why a requested window was not armed (the apply failed, or the window file could not be written). Null otherwise.</summary>
+    public string? ConfirmNotArmed { get; init; }
+    /// <summary>G4: the armed window in seconds — what the service actually armed, which a policy minimum may have raised above the request.</summary>
+    public int? ConfirmSeconds { get; init; }
 
     /// <summary>Flattens a plan and its outcome into the report the client sees (steps, exit codes, verify diffs).</summary>
     public static ApplyReport From(Planning.ApplyPlan plan, Planning.ApplyOutcome? outcome) => new(
@@ -121,7 +145,19 @@ public sealed record ApplyReport(string Title, string Adapter, bool Success, boo
 /// there, which build it is, who the service thinks is calling and at which tier (G12: the effective tier, as the
 /// policy gate will see it). <paramref name="Tier"/> is null from a service older than 0.16.</summary>
 /// <param name="LastApply">G13: what a RevertLastApply would undo ("DHCP on Ethernet 2 at 00:58 by …"), null when nothing is recorded.</param>
-public sealed record ServiceStatus(string Version, int ProtocolVersion, string Caller, int CallerSession, string? Tier = null, string? LastApply = null);
+public sealed record ServiceStatus(string Version, int ProtocolVersion, string Caller, int CallerSession, string? Tier = null, string? LastApply = null, PendingConfirm? PendingConfirm = null, LastConfirm? LastConfirm = null);
+
+/// <summary>G4: how the most recent commit-confirm window ended (in memory since the service started), so a client that sees a window
+/// vanish can say whether the change was kept or reverted.</summary>
+/// <param name="Outcome">"kept" (confirmed), "reverted" (the service put the pre-apply state back), "revert-failed" (it tried and gave up;
+/// the change is still in place) or "cancelled" (a new apply or a manual revert on the adapter replaced it).</param>
+/// <param name="Reason">"confirm", "timeout", "liveness", "interrupted" (a revert resumed after a restart), "new-apply" or "revert".</param>
+/// <param name="By">The caller that confirmed, the caller whose apply replaced it, or "service".</param>
+public sealed record LastConfirm(string Adapter, string Title, string Outcome, string Reason, string By, DateTimeOffset At);
+
+/// <summary>G4: an apply the service will undo on its own unless it is confirmed — for the tray's countdown + Keep button and the CLI.</summary>
+/// <param name="Reason">"policy" when the window came from <c>CommitConfirmMinSeconds</c> rather than the request.</param>
+public sealed record PendingConfirm(string Adapter, int SecondsLeft, string Caller, string? Reason = null);
 
 /// <summary>Client side of the pipe, used by the tray and the CLI.</summary>
 public static class ServiceClient
@@ -194,6 +230,23 @@ public static class ServiceChange
     /// <summary>The last Status answer (caller + effective tier as the service sees this process); null when the service did not answer.</summary>
     public static ServiceStatus? LastStatus { get; private set; }
 
+    /// <summary>G5 (18a review, must 1): a request on a live adapter carries its alias, id and MAC, so the service resolves
+    /// by identity and refuses when the alias has moved to another NIC. The string overloads stay for callers that only
+    /// hold a name (and for v1-era tests); the service logs those as "pre-v2 client".</summary>
+    static ServiceRequest On(ServiceRequest r, Adapters.AdapterInfo a) =>
+        r with { Adapter = a.Name, AdapterId = Some(a.Id), AdapterMac = Some(a.Mac) };   // 18b: an unreadable id or MAC travels as null, never ""
+    static string? Some(string? s) => string.IsNullOrWhiteSpace(s) ? null : s;
+    public static ServiceRequest Profile(Model.Profile p, Adapters.AdapterInfo adapter) => On(Profile(p), adapter);
+    public static ServiceRequest Managed(string profileId, Adapters.AdapterInfo adapter) => On(Managed(profileId), adapter);
+    public static ServiceRequest Dhcp(Adapters.AdapterInfo adapter) => On(Dhcp(), adapter);
+    public static ServiceRequest Reach(string target, Adapters.AdapterInfo adapter, bool? replacePrimary = null) => On(Reach(target, replacePrimary: replacePrimary), adapter);
+    public static ServiceRequest DeleteRoute(string prefix, string? gateway, Adapters.AdapterInfo adapter) => On(DeleteRoute(prefix, gateway), adapter);
+    public static ServiceRequest ResetAdapter(Adapters.AdapterInfo adapter) => On(ResetAdapter(), adapter);
+    public static ServiceRequest Renew(Adapters.AdapterInfo adapter) => On(Renew(), adapter);
+    public static ServiceRequest Release(Adapters.AdapterInfo adapter) => On(Release(), adapter);
+    public static ServiceRequest Prefer(Adapters.AdapterInfo adapter) => On(Prefer(), adapter);
+    public static ServiceRequest SetMtu(int mtu, Adapters.AdapterInfo adapter) => On(SetMtu(mtu), adapter);
+
     /// <summary>ApplyProfile request with an inline user profile.</summary>
     public static ServiceRequest Profile(Model.Profile p, string? adapter = null) => new(ServiceProtocol.Version, RequestKind.ApplyProfile) { Profile = p, Adapter = adapter };
     /// <summary>ApplyProfile request by managed profile id.</summary>
@@ -220,6 +273,14 @@ public static class ServiceChange
     public static ServiceRequest SetMtu(int mtu, string? adapter = null) => new(ServiceProtocol.Version, RequestKind.SetMtu) { Mtu = mtu, Adapter = adapter };
     /// <summary>G13: put the adapter of the last apply back into the state the service snapshotted just before it.</summary>
     public static ServiceRequest RevertLastApply() => new(ServiceProtocol.Version, RequestKind.RevertLastApply);
+    /// <summary>G4: keep the change the commit-confirm window on this adapter guards (the only armed window when no adapter is named).</summary>
+    public static ServiceRequest Confirm(string? adapter = null) => new(ServiceProtocol.Version, RequestKind.ConfirmApply) { Adapter = adapter };
+    public static ServiceRequest Confirm(Adapters.AdapterInfo adapter) => On(Confirm(), adapter);
+    /// <summary>G4: the same request under a commit-confirm window of <paramref name="seconds"/> (0/null = none). The service validates the range
+    /// and the kind; a policy minimum may raise it.</summary>
+    public static ServiceRequest WithConfirm(this ServiceRequest r, int? seconds) => seconds is > 0 ? r with { ConfirmSeconds = seconds } : r;
+    /// <summary>The kinds a window applies to, for a client that decides whether to attach its setting.</summary>
+    public static bool CanConfirm(RequestKind k) => k is RequestKind.ApplyProfile or RequestKind.Dhcp or RequestKind.Reach or RequestKind.RevertLastApply;
     /// <summary>Update from CatWinget: the service resolves, downloads, verifies twice and installs. Never a URL or a path.</summary>
     public static ServiceRequest InstallUpdate(string? version = null, string? channel = null, bool allowDowngrade = false) => new(ServiceProtocol.Version, RequestKind.InstallUpdate) { Version = version, Channel = channel, AllowDowngrade = allowDowngrade ? true : null };
 }
