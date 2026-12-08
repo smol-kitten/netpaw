@@ -82,5 +82,8 @@ minimum tier (`docs/policy.md`); a policy may raise or lower it within a hard fl
 - **IPv4 only.** Profiles set IPv4 addresses, gateways, DNS and routes. IPv6 addresses and IPv6 DNS
   servers are left untouched, so a profile that changes IPv4 DNS does not change IPv6 resolution (a
   possible DNS leak on dual-stack networks). IPv6 support is on the 1.0 roadmap (`docs/PLAN-v1.0.md`).
-- No automatic rollback yet: if an apply cuts the connection the UI sits on, use *Reset adapter* or the
-  previous profile. A commit-confirmed rollback is planned (0.17).
+- Automatic rollback is opt-in (0.17, G4): an apply with a commit-confirm window (`--confirm N`, the
+  tray setting, or the policy `CommitConfirmMinSeconds`) is reverted by the service when N s pass
+  without *Keep*, or when the applied gateway and DNS stop answering. Without a window, an apply that
+  cuts the connection the UI sits on still needs *Reset adapter* or the previous profile. The revert
+  restores what `RevertLastApply` restores, no more (see `policy.md`).

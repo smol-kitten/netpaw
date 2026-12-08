@@ -135,3 +135,21 @@ the real timer only calls `Tick()`.
 2. Managed `Ping` + UDP DNS only; no `ping.exe`/`arp.exe`; ARP dropped, the timer covers ICMP filtering.
 3. `state=reverting` before the revert, delete after; a `reverting` file at start reverts once more.
 4. At start-up revert only past the deadline; otherwise re-arm and apply settle + three ticks.
+
+## Status (as built, checked on main b3a70bd, 2026-12-08)
+Steps 2 and 3 are merged: 20a (service) in #153, the tray and CLI in #154. Review decisions 1–4 hold as
+written. As built: the window is 0 (off) or 5..600 s; it can ride on ApplyProfile, Dhcp, Reach and
+RevertLastApply; three failed probe ticks after the settle time revert with reason `liveness`; the policy
+`CommitConfirmMinSeconds` raises a smaller request (reason `policy`).
+
+Step 5 (docs) lands with this page: `policy.md` (the `ConfirmApply` row), `ENTERPRISE.md`
+(`CommitConfirmMinSeconds`), `threat-model.md` (the scope-limits bullet) and `features.md`.
+
+Still open:
+- **Harness** (step 4, 20b/20c): the three `RESULT|g4-*` lines are not measured. They need the VM
+  template (tracked separately).
+- **Exit criterion** (PLAN-v1.0 M3, "a simulated connectivity loss reverts within the timer on the VM"):
+  not met until 20b runs.
+- **ADMX / Intune sample** for `CommitConfirmMinSeconds`: not in `deploy/gpo/` yet. Until then the
+  value is set as a registry DWORD.
+
