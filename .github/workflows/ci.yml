@@ -617,13 +617,23 @@ jobs:
             rel/*.winget.json
           prerelease: ${{ needs.build.outputs.prerelease == 'true' }}
           generate_release_notes: true
-      - name: Tell catwinget (repository_dispatch; needs the CATWINGET_DISPATCH_TOKEN secret — polling is the fallback)
-        if: needs.build.outputs.prerelease != 'true' && env.DISPATCH != ''
+      - name: Tell the downstream repos (repository_dispatch; RELEASE_DISPATCH_TOKEN for both, else their hourly schedules pick the release up)
+        if: needs.build.outputs.prerelease != 'true' && (env.DISPATCH != '' || env.CATWINGET_ONLY != '')
         env:
-          DISPATCH: ${{ secrets.CATWINGET_DISPATCH_TOKEN }}
+          DISPATCH: ${{ secrets.RELEASE_DISPATCH_TOKEN }}
+          CATWINGET_ONLY: ${{ secrets.CATWINGET_DISPATCH_TOKEN }}
           VER: ${{ needs.build.outputs.version }}
         run: |
           body=$(python3 -c 'import json,sys; v=sys.argv[1]; print(json.dumps({"event_type":"netpaw-release","client_payload":{"version":v,"facts":f"https://github.com/smol-kitten/netpaw/releases/download/v{v}/NetPaw-{v}.winget.json"}}))' "$VER")
-          curl -sS --fail -X POST https://api.github.com/repos/polo-nyan/catwinget/dispatches \
-            -H @<(printf 'Authorization: Bearer %s\n' "$DISPATCH") -H 'Accept: application/vnd.github+json' -d "$body"
-          echo "dispatched netpaw-release $VER to polo-nyan/catwinget"
+          # catwinget = the package source; netpaw-site = the download page, which tells netpaw-site-deploy itself once
+          # its image is pushed (t-b34fd9: dispatching the deploy from here would redeploy before the new image exists).
+          # The old CATWINGET_DISPATCH_TOKEN only reaches catwinget, so without RELEASE_DISPATCH_TOKEN the site is skipped
+          # (its hourly schedule picks the release up) instead of failing on a token that cannot reach it.
+          # A refused dispatch fails this step on purpose (the release is already published, but a dead token must be seen).
+          if [ -n "$DISPATCH" ]; then targets="polo-nyan/catwinget smol-kitten/netpaw-site"; token=$DISPATCH
+          else targets="polo-nyan/catwinget"; token=$CATWINGET_ONLY; echo "::notice::RELEASE_DISPATCH_TOKEN not set: netpaw-site not dispatched (its hourly schedule picks the release up)"; fi
+          for repo in $targets; do
+            curl -sS --fail -X POST "https://api.github.com/repos/$repo/dispatches" \
+              -H @<(printf 'Authorization: Bearer %s\n' "$token") -H 'Accept: application/vnd.github+json' -d "$body"
+            echo "dispatched netpaw-release $VER to $repo"
+          done
