@@ -119,7 +119,7 @@ operator verifies each rc before the final tag; the orchestrator gives the tag O
   oversized JSON, junction in profiles.d.
 - Docs bar: install/uninstall (MSI + winget), admin guide (ADMX, Intune OMA-URI, policy table, audit log
   format), threat model, rollback/recovery runbook, docs/TELEMETRY.md linked, README screenshots.
-- Support policy: supported builds, .NET 10 LTS dependency (to Nov 2028), pipe-protocol and
+- Support policy: supported builds, .NET 11 dependency (STS; Microsoft lists its end of support; moved from .NET 10 LTS in Dec 2026), pipe-protocol and
   policy-schema versioning with a deprecation window; a mismatched client is rejected with a clear message.
 - G11a research spike (own plan page) → G11 harness: n4 drives Proxmox (clone from template, second
   management NIC, run the verify script, destroy). (L)
