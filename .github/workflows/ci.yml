@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: workcollection/fleet-actions/.github/actions/setup-dotnet@v2.4.0
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
       - name: Version
         id: ver
         run: |
@@ -49,7 +49,7 @@ jobs:
         run: |
           dotnet build src/NetPaw.Cli -c Release
           for f in packs/*/index.json; do
-            dotnet src/NetPaw.Cli/bin/Release/net10.0/netpaw-cli.dll pack verify "$f" "$(cat "$(dirname "$f")/public.txt")"
+            dotnet src/NetPaw.Cli/bin/Release/net11.0/netpaw-cli.dll pack verify "$f" "$(cat "$(dirname "$f")/public.txt")"
           done
       - name: Publish (framework-dependent, tiny)
         run: |
@@ -157,7 +157,7 @@ jobs:
             installerSha256 = ''
             installerType = 'wix'; scope = 'machine'; architecture = 'x64'
             productCode = (Prop 'ProductCode'); upgradeCode = (Prop 'UpgradeCode'); productName = (Prop 'ProductName'); publisher = (Prop 'Manufacturer')
-            dependencies = @('Microsoft.DotNet.DesktopRuntime.10')
+            dependencies = @('Microsoft.DotNet.DesktopRuntime.11')
             releaseNotesUrl = "https://github.com/smol-kitten/netpaw/releases/tag/v$ver"
           }
           $db = $null; [GC]::Collect()   # release the MSI handle before the file moves on
@@ -261,14 +261,14 @@ jobs:
       - uses: workcollection/fleet-actions/.github/actions/setup-dotnet@v2.4.0
         if: needs.sign-pkg.outputs.signed == 'true' && needs.sign-bin.outputs.signed == 'true'
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
       - name: The tray's own gate on the real installer (UpdateTrust, pinned R0, no machine store)
         if: needs.sign-pkg.outputs.signed == 'true' && needs.sign-bin.outputs.signed == 'true'
         run: |
           set -o pipefail
           dotnet build src/NetPaw.Cli -c Release -v q
           for msi in signed/pkg/*.msi; do
-            dotnet src/NetPaw.Cli/bin/Release/net10.0/netpaw-cli.dll update verify "$msi" signed/pkg/SIGNATURES.md | tee -a gate.log
+            dotnet src/NetPaw.Cli/bin/Release/net11.0/netpaw-cli.dll update verify "$msi" signed/pkg/SIGNATURES.md | tee -a gate.log
           done
           { echo; echo '### UpdateTrust (what the tray checks)'; echo; echo '```'; cat gate.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
@@ -280,6 +280,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      # The installed binaries are framework-dependent on .NET 11 (tray, CLI and the LocalSystem service). The hosted
+      # image may not carry the 11 runtimes yet: install the SDK machine-wide (C:\Program Files\dotnet, which the
+      # service finds too; install-dir '' keeps setup-dotnet's default instead of the self-hosted $HOME/.dotnet).
+      - uses: workcollection/fleet-actions/.github/actions/setup-dotnet@v2.4.0
+        with:
+          dotnet-version: 11.0.x
+          install-dir: ''
       - uses: actions/download-artifact@v8
         with:
           name: ${{ needs.sign-bin.outputs.artifact }}

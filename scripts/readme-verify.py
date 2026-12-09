@@ -25,11 +25,11 @@ CLAIMS = [
  },
  {
   "line": 12,
-  "text": "Free (MIT) \u00b7 Windows 10/11 \u00b7 .NET 10 \u00b7 every change is a plain `netsh` command you can preview.",
+  "text": "Free (MIT) \u00b7 Windows 10/11 \u00b7 .NET 11 \u00b7 every change is a plain `netsh` command you can preview.",
   "kind": "grep",
   "check": {
    "path": "src/NetPaw.Tray/NetPaw.Tray.csproj",
-   "regex": "net10\\.0-windows",
+   "regex": "net11\\.0-windows",
    "min": 1,
    "max": 1
   },
@@ -37,7 +37,7 @@ CLAIMS = [
  },
  {
   "line": 78,
-  "text": "| `NetPaw-<version>.msi` | most people; Intune/GPO | [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) | ~1 MB, per-machine |",
+  "text": "| `NetPaw-<version>.msi` | most people; Intune/GPO | [.NET 11 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/11.0) | ~1 MB, per-machine |",
   "kind": "file",
   "check": {
    "path": "deploy/msi/Package.wxs"
@@ -46,7 +46,7 @@ CLAIMS = [
  },
  {
   "line": 79,
-  "text": "| `netpaw-win-x64.zip` | portable | .NET 10 Desktop Runtime | ~1.5 MB |",
+  "text": "| `netpaw-win-x64.zip` | portable | .NET 11 Desktop Runtime | ~1.5 MB |",
   "kind": "size",
   "check": {
    "pattern": "out/netpaw-win-x64.zip",
@@ -66,7 +66,7 @@ CLAIMS = [
  },
  {
   "line": 81,
-  "text": "| `NetPaw-<version>-telemetry.msi` | opt-in crash reports and usage counts ([TELEMETRY.md](docs/TELEMETRY.md)) | .NET 10 Desktop Runtime | ~1 MB |",
+  "text": "| `NetPaw-<version>-telemetry.msi` | opt-in crash reports and usage counts ([TELEMETRY.md](docs/TELEMETRY.md)) | .NET 11 Desktop Runtime | ~1 MB |",
   "kind": "file",
   "check": {
    "path": "deploy/msi/Package.wxs"
@@ -208,10 +208,10 @@ CLAIMS = [
  },
  {
   "line": 78,
-  "text": "| `NetPaw-<version>.msi` | most people; Intune/GPO | [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) | ~1 MB, per-machine |",
+  "text": "| `NetPaw-<version>.msi` | most people; Intune/GPO | [.NET 11 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/11.0) | ~1 MB, per-machine |",
   "kind": "url",
   "check": {
-   "url": "https://dotnet.microsoft.com/download/dotnet/10.0"
+   "url": "https://dotnet.microsoft.com/download/dotnet/11.0"
   },
   "id": "c22"
  },
