@@ -2,6 +2,7 @@ using NetPaw.Adapters;
 using System.Text;
 using NetPaw.Ipc;
 using NetPaw.Model;
+using NetPaw.Planning;
 using NetPaw.Store;
 using Xunit;
 
@@ -387,7 +388,8 @@ public class RevertLastApplyTests
     sealed class MutableAdapters(AdapterInfo first) : IAdapterProvider
     {
         public AdapterInfo Current = first;
-        public IReadOnlyList<AdapterInfo> GetAdapters() => [Current];
+        public AdapterInfo[] Others = [];
+        public IReadOnlyList<AdapterInfo> GetAdapters() => [Current, .. Others];
     }
 
     sealed record Rig(IntentHandler Handler, FakeRunner Runner, MutableAdapters Adapters, List<string> Log);
@@ -675,6 +677,37 @@ public class RevertLastApplyTests
         var resp = r.Handler.Handle(DhcpOn("Ethernet"), "PC\\anna (session 2)", privileged: false);
         Assert.False(resp.Ok); Assert.Contains("no usable interface index", resp.Error);
         Assert.Empty(r.Runner.Ran);
+    }
+
+    // #150 review: netsh name= takes an alias or an index; another adapter whose alias is the target's index could catch the steps.
+    static AdapterInfo OtherNic(string alias, int index) =>
+        Fx.Adapter(alias) with { Index = index, Id = Fx.Id("other"), Mac = "11:22:33:44:55:66" };
+
+    [Fact]
+    public void Another_adapter_whose_alias_is_the_target_index_refuses_the_apply()
+    {
+        var r = Make();
+        r.Adapters.Others = [OtherNic("7", 12)];   // the Ethernet fixture has index 7
+        var resp = r.Handler.Handle(DhcpOn("Ethernet"), "PC\\anna (session 2)", privileged: false);
+        Assert.False(resp.Ok); Assert.Contains("has the alias '7'", resp.Error);
+        Assert.Empty(r.Runner.Ran);
+    }
+
+    [Fact]
+    public void A_numeric_alias_that_is_not_the_target_index_does_not_block()
+    {
+        var r = Make();
+        r.Adapters.Others = [OtherNic("12", 12)];
+        var resp = r.Handler.Handle(DhcpOn("Ethernet"), "PC\\anna (session 2)", privileged: false);
+        Assert.True(resp.Ok, resp.Error);
+    }
+
+    [Fact]
+    public void The_target_adapter_may_carry_its_own_index_as_alias()
+    {
+        var p = new ApplyPlan { Title = "t", Adapter = "7", AdapterIndex = 7 };
+        p.Steps.Add(Step.Netsh("x", "interface ipv4 set address name=7 source=dhcp"));
+        NetPawService.RefuseNumericAliasCollision(p, [Fx.Adapter("7")]);   // index 7, alias "7": the same NIC, no clash
     }
 
     [Fact]

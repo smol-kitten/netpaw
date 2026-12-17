@@ -33,6 +33,10 @@ feature is in [usage.md](usage.md).
   later, including static routes and the interface metric; the Windows "static applied but still shows
   DHCP / two gateways" state and a route Windows refused are caught, and *Reset adapter* clears it. The
   CLI returns 1 with the diff.
+- **Commit-confirmed apply** (opt-in, needs the service) — apply with a window of 5–600 s (tray setting
+  or `--confirm N`). The tray counts down; *Keep* (or `netpaw-cli confirm`) keeps the change. Without it,
+  the service puts the adapter back when the time is up, or sooner when the new gateway and DNS stop
+  answering, even if the tray or the remote session is gone. A policy can set a minimum window.
 
 ## See what is wrong
 

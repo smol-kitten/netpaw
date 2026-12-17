@@ -250,6 +250,7 @@ public sealed class NetPawService
 
     public ApplyOutcome Apply(ApplyPlan plan)
     {
+        RefuseNumericAliasCollision(plan, GetAdapters());
         // Any plan that touches the resolver set gets one flush at the end — renew, reset, borrow-return included.
         if (Settings.FlushDns && plan.ChangesDns && !plan.Steps.Any(s => s.Arguments == "/flushdns"))
             plan.Steps.Add(new Step("Flush DNS cache", "ipconfig", "/flushdns", Critical: false));
@@ -263,6 +264,18 @@ public sealed class NetPawService
     }
 
     public ApplyOutcome ApplyProfile(Profile p, AdapterInfo? adapter = null) => Apply(PlanProfile(p, adapter));
+
+    /// <summary>G5 (#150 review): netsh steps name the adapter by index (<c>name=7</c>), and netsh's <c>name=</c> takes an alias or an
+    /// index. Whether an alias "7" wins over index 7 is not measured yet, so another live adapter whose alias is the plan's index
+    /// refuses the plan before any step runs (rename that adapter). The target adapter's own alias may equal its own index.</summary>
+    public static void RefuseNumericAliasCollision(ApplyPlan plan, IReadOnlyList<AdapterInfo> adapters)
+    {
+        if (plan.AdapterIndex <= 0 || !plan.Steps.Any(s => s.FileName == "netsh")) return;
+        var target = plan.AdapterIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var clash = adapters.FirstOrDefault(a => a.Index != plan.AdapterIndex && string.Equals(a.Name.Trim(), target, StringComparison.Ordinal));
+        if (clash is not null)
+            throw new InvalidOperationException($"adapter '{clash.Name}' (#{clash.Index}) has the alias '{target}', which is the interface index of '{plan.Adapter}'; netsh could pick the wrong adapter. Rename '{clash.Name}' and apply again; refused");
+    }
 
     /// <summary>Apply, wait for Windows to settle, re-read the adapter and report what it did not take. One code path for tray and CLI.</summary>
     /// <summary>Reads live routes + interface metric for verification. Windows: netsh through the runner; elsewhere: nothing (route checks skipped). Tests override.</summary>

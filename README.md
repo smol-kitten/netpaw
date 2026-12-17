@@ -9,7 +9,7 @@ again, then the Fortigate at `192.168.1.99`… NetPaw makes each of those one ke
 through *Control Panel → Network → Adapter → Properties → IPv4*. When the network still doesn't work, it
 tells you *what* is wrong and fixes it in one click.
 
-Free (MIT) · Windows 10/11 · .NET 10 · every change is a plain `netsh` command you can preview.
+Free (MIT) · Windows 10/11 · .NET 11 · every change is a plain `netsh` command you can preview.
 
 ![quick panel — type a vendor, a profile, or an IP](docs/panel.png)
 
@@ -75,10 +75,10 @@ Download from [Releases](../../releases):
 
 | file | for | needs | size |
 |---|---|---|---|
-| `NetPaw-<version>.msi` | most people; Intune/GPO | [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) | ~1 MB, per-machine |
-| `netpaw-win-x64.zip` | portable | .NET 10 Desktop Runtime | ~1.5 MB |
+| `NetPaw-<version>.msi` | most people; Intune/GPO | [.NET 11 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/11.0) | ~1 MB, per-machine |
+| `netpaw-win-x64.zip` | portable | .NET 11 Desktop Runtime | ~1.5 MB |
 | `netpaw-win-x64-standalone.zip` | portable, no .NET installed | nothing | ~85 MB |
-| `NetPaw-<version>-telemetry.msi` | opt-in crash reports and usage counts ([TELEMETRY.md](docs/TELEMETRY.md)) | .NET 10 Desktop Runtime | ~1 MB |
+| `NetPaw-<version>-telemetry.msi` | opt-in crash reports and usage counts ([TELEMETRY.md](docs/TELEMETRY.md)) | .NET 11 Desktop Runtime | ~1 MB |
 
 Only the `-telemetry` MSI contains telemetry code.
 
