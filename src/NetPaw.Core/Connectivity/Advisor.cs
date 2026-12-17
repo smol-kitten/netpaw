@@ -149,6 +149,12 @@ public static class Advisor
     {
         var why = t.Kind == StuckKind.OnLinkSilent ? "the host is on this subnet but does not answer: down, or on another VLAN" : "no reply from beyond the gateway";
         var d = t.Decision;
+        // An internet address: no temporary address or factory preset on this LAN can reach it (operator report 2026-12-17).
+        // A saved profile that covers it is the user's own decision and stays.
+        if (t.Internet && d.Kind is not Reach.ReachKind.UseProfile)
+            return new Advisory(AdvisorySeverity.Info, $"{t.Process} cannot reach {t.Remote}:{t.Port}",
+                $"No reply for {t.SecondsWaiting(now)} s ({why}). It is an internet address: check the internet connection or the remote service; a local address cannot help.", CanRenew: false)
+            { Target = t.Remote };
         var (sev, fix) = d.Kind switch
         {
             Reach.ReachKind.UseProfile => (AdvisorySeverity.Warning, $"Profile '{d.Profile!.Name}' covers it."),
