@@ -1,5 +1,6 @@
 using NetPaw.Connectivity;
 using NetPaw.Model;
+using NetPaw.Net;
 using NetPaw.Reach;
 using Xunit;
 
@@ -7,7 +8,7 @@ namespace NetPaw.Tests;
 
 /// <summary>Operator report 2026-12-17: the internet line was down 22:27:34–22:29:34 Berlin (LAN, gateway 10.0.0.1 and DNS
 /// 10.10.0.53 up; 1.1.1.1 and 9.9.9.9 failed) and NetPaw sent one balloon per program. These replay that case and its
-/// neighbours through the gate.</summary>
+/// neighbours (and the #162 review findings) through the gate. Times are the gate's monotonic clock.</summary>
 public class ToastGateTests
 {
     static readonly DateTimeOffset Down = new(2026, 12, 17, 21, 27, 34, TimeSpan.Zero);   // 22:27:34 Berlin
@@ -18,19 +19,30 @@ public class ToastGateTests
 
     static void Stuck(ToastGate g, StuckTarget t, DateTimeOffset at) => g.Stuck(t, Advisor.FromStuck(t, at), at);
 
+    /// <summary>Two observations spanning the grace: what makes a state count (one failed probe does not).</summary>
+    static void Hold(ToastGate g, NetState s, DateTimeOffset from, int seconds = 5, bool checksOn = true)
+    {
+        g.Observe(s, from, checksOn);
+        g.Observe(s, from.AddSeconds(seconds), checksOn);
+    }
+
+    static Transitions.Change Ch(NetState from, NetState to, string title) => new(from, to, title, "x", Snapshot.IsProblem(to));
+
     [Fact]
     public void Replay_internet_down_many_programs_one_cause_balloon_then_one_recovery_with_the_duration()
     {
         var g = new ToastGate();
-        g.Observe(NetState.Online, Down.AddSeconds(-30));
+        Hold(g, NetState.Online, Down.AddSeconds(-40));
         // The programs fail before the state check notices: their balloons are held, not shown.
-        Stuck(g, T("142.251.152.13", "chrome", Down.AddSeconds(-2)), Down.AddSeconds(4));
-        Stuck(g, T("52.112.0.10", "Teams", Down), Down.AddSeconds(4));
-        var early = g.Flush(Down.AddSeconds(4));
+        Stuck(g, T("142.251.152.13", "chrome", Down.AddSeconds(-2)), Down.AddSeconds(2));
+        Stuck(g, T("52.112.0.10", "Teams", Down), Down.AddSeconds(2));
+        var early = g.Flush(Down.AddSeconds(2));
         Assert.Empty(early.Toasts); Assert.True(early.NeedsCheck);
-        // The fresh check sees "intranet only": one balloon for the cause, none per program.
+        // Checks at +6 and +11 see "intranet only": one balloon for the cause, none per program.
         g.Observe(NetState.IntranetOnly, Down.AddSeconds(6));
-        var cause = g.Flush(Down.AddSeconds(6));
+        Assert.Empty(g.Flush(Down.AddSeconds(6)).Toasts);                // one check is not an outage yet
+        g.Observe(NetState.IntranetOnly, Down.AddSeconds(11));
+        var cause = g.Flush(Down.AddSeconds(11));
         var c = Assert.Single(cause.Toasts);
         Assert.Equal("cause", c.Kind); Assert.Equal("Internet unreachable", c.Title); Assert.Contains("chrome, Teams cannot connect", c.Text);
         Assert.Empty(cause.ForPanel);
@@ -40,25 +52,33 @@ public class ToastGateTests
         Assert.Empty(g.Flush(Down.AddSeconds(40)).Toasts);
         Assert.Equal(12, g.Suppressed.Count(s => s.Contains("internet is unreachable")));
         Assert.Contains(g.Suppressed, s => s.Contains("chrome cannot reach 142.251.152.13:443"));
-        // Recovery at 22:29:34: one balloon with the duration (from the first check that saw the outage) and the held-back count.
+        // Recovery at 22:29:34 (confirmed by the next check): one balloon with the duration and the held-back count.
         g.Observe(NetState.Online, Down.AddSeconds(120));
-        var back = Assert.Single(g.Flush(Down.AddSeconds(120)).Toasts);
+        Assert.Empty(g.Flush(Down.AddSeconds(120)).Toasts);
+        g.Observe(NetState.Online, Down.AddSeconds(125));
+        var back = Assert.Single(g.Flush(Down.AddSeconds(125)).Toasts);
         Assert.Equal("recovery", back.Kind); Assert.Equal("Internet is back", back.Title);
         Assert.Contains("for 1 min 54 s", back.Text); Assert.Contains("12 program alerts were held back", back.Text);
         // The monitor's own "Back online" does not repeat it.
-        Assert.Null(g.StateChange(new Transitions.Change(NetState.IntranetOnly, NetState.Online, "Back online", "x", false), wanted: true));
+        Assert.Null(g.StateChange(Ch(NetState.IntranetOnly, NetState.Online, "Back online"), Down.AddSeconds(126), wanted: true));
     }
 
     [Fact]
-    public void An_internet_address_never_gets_reach_or_a_temporary_address()
+    public void An_internet_or_overlay_address_never_gets_reach_or_a_temporary_address()
     {
         var t = T("142.251.152.13", "chrome", Down);
         Assert.True(t.Internet);
         var a = Advisor.FromStuck(t, Down.AddSeconds(2));
         Assert.DoesNotContain("reach 142", a.Text); Assert.DoesNotContain("temporary address", a.Text);
         Assert.Contains("internet address", a.Text); Assert.Equal(RepairKind.None, a.Repair);
-        Assert.False(T("172.31.9.9", "x", Down).Internet);                 // private: the temp-address advice stays
-        Assert.False(T("198.51.100.77", "x", Down, onLink: true).Internet); // on this adapter's subnet: not "internet"
+        var cgnat = T("100.101.5.9", "tailscale-app", Down);
+        Assert.False(cgnat.Internet);                                         // not explained by an internet outage …
+        Assert.Contains("VPN overlay address", Advisor.FromStuck(cgnat, Down).Text);   // … and no temporary address either
+        Assert.False(T("172.31.9.9", "x", Down).Internet);                   // private: the temp-address advice stays
+        Assert.Contains("'reach 172.31.9.9' adds a temporary address", Advisor.FromStuck(T("172.31.9.9", "x", Down), Down).Text);
+        Assert.False(T("198.51.100.77", "x", Down, onLink: true).Internet);   // on this adapter's subnet: not "internet"
+        Assert.True(IpMath.IsPrivate("127.0.0.53")); Assert.True(IpMath.IsPrivate("100.64.0.1")); Assert.True(IpMath.IsPrivate("100.127.255.254"));
+        Assert.False(IpMath.IsPrivate("100.128.0.1")); Assert.False(IpMath.IsPrivate("100.63.255.255"));
     }
 
     [Fact]
@@ -66,42 +86,145 @@ public class ToastGateTests
     {
         var g = new ToastGate();
         var at = Down;
-        g.Observe(NetState.Online, at);
+        Hold(g, NetState.Online, at.AddSeconds(-20));
         var shown = new List<GateToast>();
         for (var flap = 0; flap < 4; flap++)
         {
             Stuck(g, T("1.1.1.1", "chrome", at), at);
-            g.Observe(NetState.IntranetOnly, at.AddSeconds(2));
-            shown.AddRange(g.Flush(at.AddSeconds(2)).Toasts);
-            g.Observe(NetState.Online, at.AddSeconds(20));
-            shown.AddRange(g.Flush(at.AddSeconds(20)).Toasts);
+            Hold(g, NetState.IntranetOnly, at.AddSeconds(2));
+            shown.AddRange(g.Flush(at.AddSeconds(7)).Toasts);
+            Hold(g, NetState.Online, at.AddSeconds(20));
+            shown.AddRange(g.Flush(at.AddSeconds(25)).Toasts);
             at = at.AddSeconds(60);
         }
         Assert.Equal(["cause", "recovery"], shown.Select(t => t.Kind));
         Assert.Contains(g.Suppressed, s => s.Contains("flapping"));
         // The monitor balloon for a flap is held back too.
-        Stuck(g, T("1.1.1.1", "chrome", at), at);
-        g.Observe(NetState.IntranetOnly, at.AddSeconds(1));
-        Assert.Null(g.StateChange(new Transitions.Change(NetState.Online, NetState.IntranetOnly, "Internet lost", "x", true), wanted: true));
+        Hold(g, NetState.IntranetOnly, at);
+        Assert.Null(g.StateChange(Ch(NetState.Online, NetState.IntranetOnly, "Internet lost"), at.AddSeconds(5), wanted: true));
+        Hold(g, NetState.Online, at.AddSeconds(20));
+        g.Flush(at.AddSeconds(25));
         // Quiet for the cooldown: the next drop is announced again.
-        g.Observe(NetState.Online, at.AddSeconds(10));
-        g.Flush(at.AddSeconds(10));
         var later = at.AddMinutes(6);
         Stuck(g, T("1.1.1.1", "chrome", later), later);
-        g.Observe(NetState.IntranetOnly, later.AddSeconds(2));
-        Assert.Equal("cause", Assert.Single(g.Flush(later.AddSeconds(2)).Toasts).Kind);
+        Hold(g, NetState.IntranetOnly, later.AddSeconds(2));
+        Assert.Equal("cause", Assert.Single(g.Flush(later.AddSeconds(7)).Toasts).Kind);
+    }
+
+    [Fact]
+    public void Review1_a_single_failed_probe_or_a_dhcp_pass_is_not_an_outage_so_a_long_drop_after_it_is_announced()
+    {
+        var g = new ToastGate();
+        Hold(g, NetState.Online, Down);
+        g.Observe(NetState.IntranetOnly, Down.AddSeconds(10));               // one failed probe round
+        g.Observe(NetState.Online, Down.AddSeconds(15));
+        g.Observe(NetState.NoAddress, Down.AddSeconds(30));                  // DHCP renegotiating, 5 s (< the 10 s grace)
+        g.Observe(NetState.NoAddress, Down.AddSeconds(35));
+        Hold(g, NetState.Online, Down.AddSeconds(40));
+        Assert.DoesNotContain(g.Suppressed, s => s.Contains("recovered"));    // no outage ended, so nothing to flap against
+        // A real one-hour drop two minutes later: cause balloon, monitor balloon allowed, recovery with the duration.
+        var t0 = Down.AddMinutes(2);
+        Stuck(g, T("1.1.1.1", "chrome", t0), t0);
+        Hold(g, NetState.IntranetOnly, t0.AddSeconds(1));
+        Assert.Equal("cause", Assert.Single(g.Flush(t0.AddSeconds(6)).Toasts).Kind);
+        Assert.NotNull(g.StateChange(Ch(NetState.Online, NetState.LinkDown, "Link down"), t0.AddSeconds(30), wanted: true));
+        Hold(g, NetState.Online, t0.AddHours(1));
+        Assert.Contains("for 59 min 59 s", Assert.Single(g.Flush(t0.AddHours(1).AddSeconds(5)).Toasts).Text);   // from the first check that saw it (t0+1 s)
+    }
+
+    [Fact]
+    public void Review1_a_long_outage_ends_the_flapping_silence()
+    {
+        var g = new ToastGate();
+        var at = Down;
+        for (var i = 0; i < 3; i++)                                           // three confirmed drops a minute apart
+        {
+            Hold(g, NetState.IntranetOnly, at);
+            Hold(g, NetState.Online, at.AddSeconds(20));
+            g.Flush(at.AddSeconds(25));
+            at = at.AddSeconds(60);
+        }
+        Hold(g, NetState.IntranetOnly, at);                                  // the fourth one stays
+        Assert.Empty(g.Flush(at.AddMinutes(1)).Toasts);                      // still flapping
+        g.Observe(NetState.IntranetOnly, at + ToastGate.FlapLongOutage);
+        var late = Assert.Single(g.Flush(at + ToastGate.FlapLongOutage).Toasts);
+        Assert.Equal("cause", late.Kind); Assert.Contains("for 3 min 0 s now", late.Text); Assert.Contains("dropped", late.Text);
+        Hold(g, NetState.Online, at.AddMinutes(10));
+        Assert.Equal("recovery", Assert.Single(g.Flush(at.AddMinutes(10).AddSeconds(5)).Toasts).Kind);
+    }
+
+    [Fact]
+    public void Review2_checks_off_a_burst_of_internet_targets_gives_one_balloon_and_no_probe_requests()
+    {
+        var g = new ToastGate();
+        Hold(g, NetState.ChecksOff, Down, checksOn: false);
+        var procs = new[] { "chrome", "Teams", "OneDrive", "Spotify" };
+        for (var i = 0; i < procs.Length; i++) Stuck(g, T($"20.{i}.1.1", procs[i], Down.AddSeconds(i)), Down.AddSeconds(10 + i));
+        var held = g.Flush(Down.AddSeconds(14));
+        Assert.Empty(held.Toasts); Assert.False(held.NeedsCheck);            // no probe round with checks off
+        var r = g.Flush(Down.AddSeconds(25));
+        var one = Assert.Single(r.Toasts);
+        Assert.Equal("Internet may be down", one.Title); Assert.Contains("chrome, Teams, OneDrive and 1 more", one.Text);
+        Assert.Empty(r.ForPanel);
+        // More internet targets a minute later: silent; a LAN target still shows.
+        Stuck(g, T("8.8.8.8", "curl", Down.AddSeconds(80)), Down.AddSeconds(80));
+        Stuck(g, T("192.168.1.20", "nas-sync", Down.AddSeconds(80), onLink: true, port: 445, kind: ReachKind.AlreadyReachable), Down.AddSeconds(80));
+        var later = g.Flush(Down.AddSeconds(95));
+        Assert.Equal("nas-sync cannot reach 192.168.1.20:445", Assert.Single(later.Toasts).Title);
+        Assert.Contains(g.Suppressed, s => s.Contains("probably down") && s.Contains("curl"));
+        // A single internet target with checks off is just that program.
+        var g2 = new ToastGate();
+        Hold(g2, NetState.ChecksOff, Down, checksOn: false);
+        Stuck(g2, T("1.1.1.1", "chrome", Down), Down.AddSeconds(10));
+        Assert.Equal("intent", Assert.Single(g2.Flush(Down.AddSeconds(20)).Toasts).Kind);
+    }
+
+    [Fact]
+    public void Review3_a_target_stuck_just_before_the_recovery_is_judged_by_the_outage()
+    {
+        var g = new ToastGate();
+        Hold(g, NetState.Online, Down);
+        Stuck(g, T("1.1.1.1", "chrome", Down.AddSeconds(10)), Down.AddSeconds(10));
+        Hold(g, NetState.IntranetOnly, Down.AddSeconds(12));
+        Assert.Equal("cause", Assert.Single(g.Flush(Down.AddSeconds(17)).Toasts).Kind);
+        Stuck(g, T("52.112.0.10", "Teams", Down.AddSeconds(55)), Down.AddSeconds(58));   // stuck while it was still down …
+        Hold(g, NetState.Online, Down.AddSeconds(60));                        // … decided after the recovery
+        var r = g.Flush(Down.AddSeconds(65));
+        Assert.Equal(["recovery"], r.Toasts.Select(t => t.Kind));            // no "Teams cannot reach" after "Internet is back"
+        Assert.Contains(g.Suppressed, s => s.Contains("Teams cannot reach"));
+    }
+
+    [Fact]
+    public void Review4_the_recovery_names_the_first_cause_and_checks_off_is_not_a_recovery()
+    {
+        var g = new ToastGate();
+        Hold(g, NetState.Online, Down);
+        Hold(g, NetState.LinkDown, Down.AddSeconds(10));
+        Assert.Equal("Link down", g.StateChange(Ch(NetState.Online, NetState.LinkDown, "Link down"), Down.AddSeconds(15), wanted: true)!.Title);
+        Hold(g, NetState.NoAddress, Down.AddSeconds(30), seconds: 12);        // cable back, DHCP slow
+        Hold(g, NetState.Online, Down.AddSeconds(70));
+        var back = Assert.Single(g.Flush(Down.AddSeconds(75)).Toasts);
+        Assert.Contains("The link is down for 1 min 0 s", back.Text);
+        // Checks turned off in the middle of an internet outage: tracking ends quietly, no "Internet is back".
+        var g2 = new ToastGate();
+        Hold(g2, NetState.Online, Down);
+        Hold(g2, NetState.IntranetOnly, Down.AddSeconds(10));
+        g2.StateChange(Ch(NetState.Online, NetState.IntranetOnly, "Internet lost"), Down.AddSeconds(15), wanted: true);
+        Hold(g2, NetState.ChecksOff, Down.AddSeconds(40), checksOn: false);
+        Assert.Empty(g2.Flush(Down.AddSeconds(45)).Toasts);
+        Assert.Contains(g2.Suppressed, s => s.Contains("checks turned off"));
     }
 
     [Fact]
     public void Gateway_down_explains_off_link_targets_but_not_a_silent_host_on_this_subnet()
     {
         var g = new ToastGate();
-        g.Observe(NetState.NoGateway, Down);
-        Stuck(g, T("10.20.0.5", "rdp", Down, port: 3389), Down.AddSeconds(1));                       // off-link LAN: the gateway explains it
-        Stuck(g, T("8.8.8.8", "chrome", Down), Down.AddSeconds(1));
-        Stuck(g, T("192.168.1.50", "nas-sync", Down, onLink: true, port: 445, kind: ReachKind.AlreadyReachable), Down.AddSeconds(1));
-        g.Observe(NetState.NoGateway, Down.AddSeconds(2));
-        var r = g.Flush(Down.AddSeconds(2));
+        Hold(g, NetState.NoGateway, Down);
+        Stuck(g, T("10.20.0.5", "rdp", Down.AddSeconds(5), port: 3389), Down.AddSeconds(6));   // off-link LAN: the gateway explains it
+        Stuck(g, T("8.8.8.8", "chrome", Down.AddSeconds(5)), Down.AddSeconds(6));
+        Stuck(g, T("192.168.1.50", "nas-sync", Down.AddSeconds(5), onLink: true, port: 445, kind: ReachKind.AlreadyReachable), Down.AddSeconds(6));
+        g.Observe(NetState.NoGateway, Down.AddSeconds(10));
+        var r = g.Flush(Down.AddSeconds(10));
         Assert.Equal(["cause", "intent"], r.Toasts.Select(t => t.Kind));
         Assert.Equal("Gateway unreachable", r.Toasts[0].Title);
         Assert.Equal("nas-sync cannot reach 192.168.1.50:445", r.Toasts[1].Title);
@@ -112,9 +235,9 @@ public class ToastGateTests
     public void A_lan_target_while_the_internet_works_shows_at_once_then_rate_limits_and_groups()
     {
         var g = new ToastGate();
-        g.Observe(NetState.Online, Down);
-        Stuck(g, T("192.168.88.1", "msedge", Down, port: 80), Down.AddSeconds(1));
-        var one = g.Flush(Down.AddSeconds(1));                            // LAN: no hold for a state check
+        Hold(g, NetState.Online, Down);
+        Stuck(g, T("192.168.88.1", "msedge", Down, port: 80), Down.AddSeconds(6));
+        var one = g.Flush(Down.AddSeconds(6));                                // LAN: no hold for a state check
         Assert.Equal("msedge cannot reach 192.168.88.1:80", Assert.Single(one.Toasts).Title);
         Assert.False(one.NeedsCheck);
         // Inside the gap: no balloon, but the panel still lists it and the log says why.
@@ -135,14 +258,12 @@ public class ToastGateTests
     public void Dns_only_down_does_not_explain_a_tcp_connection()
     {
         var g = new ToastGate();
-        g.Observe(NetState.DnsBroken, Down);
-        Stuck(g, T("93.184.216.34", "curl", Down), Down.AddSeconds(1));
-        Assert.Empty(g.Flush(Down.AddSeconds(1)).Toasts);                 // held for a fresh check first
-        g.Observe(NetState.DnsBroken, Down.AddSeconds(3));
-        var r = g.Flush(Down.AddSeconds(3));
-        Assert.Equal("intent", Assert.Single(r.Toasts).Kind);              // DNS explains no connection to an address
-        var dns = g.StateChange(new Transitions.Change(NetState.Online, NetState.DnsBroken, "DNS failing", "x", true), wanted: true);
-        Assert.Equal("DNS failing", dns!.Title);
+        Hold(g, NetState.DnsBroken, Down);
+        Stuck(g, T("93.184.216.34", "curl", Down.AddSeconds(6)), Down.AddSeconds(6));
+        Assert.Empty(g.Flush(Down.AddSeconds(6)).Toasts);                    // held for a fresh check first
+        g.Observe(NetState.DnsBroken, Down.AddSeconds(9));
+        Assert.Equal("intent", Assert.Single(g.Flush(Down.AddSeconds(9)).Toasts).Kind);   // DNS explains no connection to an address
+        Assert.Equal("DNS failing", g.StateChange(Ch(NetState.Online, NetState.DnsBroken, "DNS failing"), Down.AddSeconds(10), wanted: true)!.Title);
     }
 
     [Fact]
@@ -159,14 +280,10 @@ public class ToastGateTests
     public void Monitor_balloons_without_an_outage_behave_as_before()
     {
         var g = new ToastGate();
-        g.Observe(NetState.Online, Down);
-        Assert.Null(g.StateChange(new Transitions.Change(NetState.Online, NetState.IntranetOnly, "Internet lost", "x", true), wanted: false));
-        g.Observe(NetState.LinkDown, Down.AddSeconds(5));
-        var link = g.StateChange(new Transitions.Change(NetState.Online, NetState.LinkDown, "Link down", "x", true), wanted: true);
-        Assert.Equal("Link down", link!.Title);
-        g.Observe(NetState.Online, Down.AddSeconds(65));
-        var back = Assert.Single(g.Flush(Down.AddSeconds(65)).Toasts);
-        Assert.Equal("Back online", back.Title); Assert.Contains("the link is down for 1 min 0 s", back.Text, StringComparison.OrdinalIgnoreCase);
+        Hold(g, NetState.Online, Down);
+        Assert.Null(g.StateChange(Ch(NetState.Online, NetState.IntranetOnly, "Internet lost"), Down.AddSeconds(6), wanted: false));
+        g = new ToastGate();
+        Assert.Equal("Configured", g.StateChange(Ch(NetState.Unknown, NetState.ChecksOff, "Configured"), Down.AddSeconds(7), wanted: true)!.Title);
         Assert.Equal("45 s", ToastGate.Duration(TimeSpan.FromSeconds(45))); Assert.Equal("1 h 3 min", ToastGate.Duration(TimeSpan.FromMinutes(63)));
     }
 }
