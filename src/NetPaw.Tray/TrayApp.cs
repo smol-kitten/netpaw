@@ -188,14 +188,14 @@ sealed class TrayApp : ApplicationContext
     }
 
     /// <summary>Shows what the gate lets through: the cause and recovery balloons, one (grouped) intent balloon; held
-    /// internet targets ask for a fresh state check (checks on only; RunCheck coalesces; at most one ask per 30 s).</summary>
+    /// internet targets ask for a fresh state check (checks on only; RunCheck coalesces; at most one ask per ToastGate.CheckAskGap).</summary>
     void ApplyGate()
     {
         var now = DateTimeOffset.Now; var mono = Mono();
         var g = _gate.Flush(mono);
         foreach (var a in g.ForPanel) _intentAdvisories.Add((a, now));
         foreach (var t in g.Toasts) Notify(t.Title, t.Text, t.Warning ? ToolTipIcon.Warning : ToolTipIcon.Info, force: true);
-        if (g.NeedsCheck && mono - _gateCheckAsked > TimeSpan.FromSeconds(30)) { _gateCheckAsked = mono; _ = RunCheck(); }
+        if (g.NeedsCheck && mono - _gateCheckAsked >= ToastGate.CheckAskGap) { _gateCheckAsked = mono; _ = RunCheck(); }
         if (g.ForPanel.Count > 0 || g.Toasts.Count > 0) _toast?.Render(_snapshot);
     }
 

@@ -145,6 +145,7 @@ public class ToastGateTests
             at = at.AddSeconds(60);
         }
         Hold(g, NetState.IntranetOnly, at);                                  // the fourth one stays
+        Assert.Null(g.StateChange(Ch(NetState.Online, NetState.IntranetOnly, "Internet unreachable"), at.AddSeconds(5), wanted: true));   // monitor on: flapping, silent
         Assert.Empty(g.Flush(at.AddMinutes(1)).Toasts);                      // still flapping
         g.Observe(NetState.IntranetOnly, at + ToastGate.FlapLongOutage);
         var late = Assert.Single(g.Flush(at + ToastGate.FlapLongOutage).Toasts);
@@ -160,24 +161,96 @@ public class ToastGateTests
         Hold(g, NetState.ChecksOff, Down, checksOn: false);
         var procs = new[] { "chrome", "Teams", "OneDrive", "Spotify" };
         for (var i = 0; i < procs.Length; i++) Stuck(g, T($"20.{i}.1.1", procs[i], Down.AddSeconds(i)), Down.AddSeconds(10 + i));
-        var held = g.Flush(Down.AddSeconds(14));
-        Assert.Empty(held.Toasts); Assert.False(held.NeedsCheck);            // no probe round with checks off
-        var r = g.Flush(Down.AddSeconds(25));
+        var r = g.Flush(Down.AddSeconds(14));
+        Assert.False(r.NeedsCheck);                                           // no probe round with checks off
         var one = Assert.Single(r.Toasts);
         Assert.Equal("Internet may be down", one.Title); Assert.Contains("chrome, Teams, OneDrive and 1 more", one.Text);
         Assert.Empty(r.ForPanel);
-        // More internet targets a minute later: silent; a LAN target still shows.
-        Stuck(g, T("8.8.8.8", "curl", Down.AddSeconds(80)), Down.AddSeconds(80));
-        Stuck(g, T("192.168.1.20", "nas-sync", Down.AddSeconds(80), onLink: true, port: 445, kind: ReachKind.AlreadyReachable), Down.AddSeconds(80));
-        var later = g.Flush(Down.AddSeconds(95));
-        Assert.Equal("nas-sync cannot reach 192.168.1.20:445", Assert.Single(later.Toasts).Title);
-        Assert.Contains(g.Suppressed, s => s.Contains("probably down") && s.Contains("curl"));
+        // A LAN target still shows while the internet is inferred down.
+        Stuck(g, T("192.168.1.20", "nas-sync", Down.AddSeconds(20), onLink: true, port: 445, kind: ReachKind.AlreadyReachable), Down.AddSeconds(20));
+        Assert.Equal("nas-sync cannot reach 192.168.1.20:445", Assert.Single(g.Flush(Down.AddSeconds(20)).Toasts).Title);
+        // No more internet failures: the window lapses, one "seems back" balloon ends it.
+        Assert.Empty(g.Flush(Down.AddSeconds(30)).Toasts);
+        var back = Assert.Single(g.Flush(Down.AddSeconds(34)).Toasts);
+        Assert.Equal("Internet seems back", back.Title); Assert.Contains("4 program alerts were held back", back.Text);
         // A single internet target with checks off is just that program.
         var g2 = new ToastGate();
         Hold(g2, NetState.ChecksOff, Down, checksOn: false);
         Stuck(g2, T("1.1.1.1", "chrome", Down), Down.AddSeconds(10));
-        Assert.Equal("intent", Assert.Single(g2.Flush(Down.AddSeconds(20)).Toasts).Kind);
+        Assert.Empty(g2.Flush(Down.AddSeconds(12)).Toasts);                  // waits a little for others to join
+        Assert.Equal("intent", Assert.Single(g2.Flush(Down.AddSeconds(25)).Toasts).Kind);
     }
+
+    [Fact]
+    public void Review5A_checks_off_staggered_reports_with_a_flush_every_2_s_give_the_inference_not_per_program_balloons()
+    {
+        var g = new ToastGate();
+        Hold(g, NetState.ChecksOff, Down, checksOn: false);
+        var procs = new[] { "chrome", "Teams", "OneDrive", "Spotify", "Outlook" };
+        var toasts = new List<GateToast>();
+        for (var s = 0; s <= 60; s += 2)
+        {
+            var at = Down.AddSeconds(10 + s);
+            if (s % 6 == 0 && s / 6 < procs.Length) Stuck(g, T($"20.{s}.1.1", procs[s / 6], at.AddSeconds(-6)), at);   // one every 6 s
+            var r = g.Flush(at);
+            Assert.False(r.NeedsCheck);
+            toasts.AddRange(r.Toasts);
+        }
+        // One balloon for the burst, one when it stops (last report +34 s, window 20 s); none per program.
+        Assert.Equal(["Internet may be down", "Internet seems back"], toasts.Select(t => t.Title));
+        Assert.Equal(5, g.Suppressed.Count(x => x.Contains("probably down")));
+    }
+
+    [Fact]
+    public void Review5B_one_program_failing_on_after_the_burst_ends_the_inference_and_gets_its_own_balloon()
+    {
+        var g = new ToastGate();
+        Hold(g, NetState.ChecksOff, Down, checksOn: false);
+        Stuck(g, T("20.0.1.1", "chrome", Down), Down.AddSeconds(10));
+        Stuck(g, T("20.1.1.1", "Teams", Down), Down.AddSeconds(10));
+        Stuck(g, T("20.2.1.1", "updater", Down), Down.AddSeconds(10));
+        Assert.Equal("Internet may be down", Assert.Single(g.Flush(Down.AddSeconds(10)).Toasts).Title);
+        // The updater keeps retrying a dead service on new addresses every 10 s for 10 minutes; nobody else fails.
+        var toasts = new List<GateToast>();
+        for (var s = 12; s <= 600; s += 2)
+        {
+            if (s % 10 == 0) Stuck(g, T($"30.{s % 250}.{s / 250}.1", "updater", Down.AddSeconds(s - 6)), Down.AddSeconds(s));
+            toasts.AddRange(g.Flush(Down.AddSeconds(s)).Toasts);
+        }
+        var back = toasts.Single(t => t.Kind == "recovery");
+        Assert.Equal("Internet seems back", back.Title);
+        Assert.Equal(0, toasts.IndexOf(back));                               // the first balloon after "may be down"
+        var own = toasts.Where(t => t.Kind == "intent").ToList();
+        Assert.NotEmpty(own);
+        Assert.All(own, t => Assert.StartsWith("updater cannot reach", t.Title));
+        Assert.True(own.Count <= 600 / (int)ToastGate.IntentGap.TotalSeconds);   // rate-limited, not one per retry
+        Assert.DoesNotContain(toasts, t => t.Title == "Internet may be down");
+    }
+
+    [Fact]
+    public void Review5C_a_long_flapping_outage_nobody_noticed_and_the_monitor_off_gives_no_late_balloon()
+    {
+        var g = new ToastGate();
+        var at = Down;
+        for (var i = 0; i < 3; i++)
+        {
+            Hold(g, NetState.IntranetOnly, at);
+            Hold(g, NetState.Online, at.AddSeconds(20));
+            g.Flush(at.AddSeconds(25));
+            at = at.AddSeconds(60);
+        }
+        Hold(g, NetState.IntranetOnly, at);
+        Assert.Null(g.StateChange(Ch(NetState.Online, NetState.IntranetOnly, "Internet unreachable"), at.AddSeconds(3), wanted: false));
+        g.Observe(NetState.IntranetOnly, at + ToastGate.FlapLongOutage);
+        Assert.Empty(g.Flush(at + ToastGate.FlapLongOutage).Toasts);        // a steady outage would give none either
+        // A program affected later: the normal cause balloon.
+        Stuck(g, T("1.1.1.1", "chrome", at.AddMinutes(4)), at.AddMinutes(4));
+        g.Observe(NetState.IntranetOnly, at.AddMinutes(4).AddSeconds(5));
+        Assert.Equal("Internet unreachable", Assert.Single(g.Flush(at.AddMinutes(4).AddSeconds(5)).Toasts).Title);
+    }
+
+    [Fact]
+    public void Review5D_the_check_request_gap_is_shorter_than_the_hold() => Assert.True(ToastGate.CheckAskGap < ToastGate.MaxHold);
 
     [Fact]
     public void Review3_a_target_stuck_just_before_the_recovery_is_judged_by_the_outage()

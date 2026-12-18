@@ -60,7 +60,10 @@ feature is in [usage.md](usage.md).
   Situation-aware: while the link, the gateway or the internet is down you get one balloon for the
   cause and one when it is back (with the duration), not one per program; a flapping line stays quiet
   after the first drop; several stuck targets at once give one grouped balloon. Held-back alerts are in
-  the log. An internet address never gets a temporary-address suggestion.
+  the log. With connectivity checks off, internet targets from several programs failing within 20 s give
+  one "Internet may be down" balloon and one "Internet seems back" when the burst stops; one program
+  that keeps failing alone gets its own balloon. An internet address never gets a temporary-address
+  suggestion.
 - **VPN status** — WireGuard, OpenVPN, Windows native, Tailscale, ZeroTier: up/down, full vs split
   tunnel, change notifications.
 - **Captive-portal detection** with checks on.
