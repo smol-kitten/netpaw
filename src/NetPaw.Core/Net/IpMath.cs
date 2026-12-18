@@ -42,10 +42,17 @@ public static class IpMath
     public static bool Contains(string network, int prefix, string ip) =>
         IsIPv4(ip) && (ToUInt(network) & PrefixToMaskBits(prefix)) == (ToUInt(ip) & PrefixToMaskBits(prefix));
 
+    /// <summary>100.64.0.0/10 (RFC 6598): carrier-grade NAT, also Tailscale and other VPN overlays.</summary>
+    public static bool IsCarrierNat(string ip) => (ToUInt(ip) >> 22) == (0x6440_0000u >> 22);
+    /// <summary>198.18.0.0/15: the benchmark range, used by fake-IP proxies (Clash and similar) for local stand-in addresses.</summary>
+    public static bool IsBenchmark(string ip) => (ToUInt(ip) >> 17) == (0xC612_0000u >> 17);
+
     public static bool IsPrivate(string ip)
     {
         var v = ToUInt(ip);
-        return (v >> 24) == 10 || (v >> 20) == 0xAC1 || (v >> 16) == 0xC0A8 || (v >> 16) == 0xA9FE;
+        // RFC 1918, link-local, loopback (127/8) and carrier-grade NAT / VPN overlays (100.64/10, RFC 6598): none is an
+        // internet address, so none is explained by an internet outage (#162 review).
+        return (v >> 24) == 10 || (v >> 20) == 0xAC1 || (v >> 16) == 0xC0A8 || (v >> 16) == 0xA9FE || (v >> 24) == 127 || (v >> 22) == (0x6440_0000u >> 22);
     }
 
     /// <summary>

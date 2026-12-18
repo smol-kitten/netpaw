@@ -57,6 +57,14 @@ feature is in [usage.md](usage.md).
 - **Intent watcher** — "msedge cannot reach 192.168.88.1:80 — no reply for 4 s. Profile *MikroTik lab*
   covers it" with a one-click *Reach*. Reads the local TCP table every 2 s (one call, nothing sent),
   tells host-silent from nobody-beyond-the-gateway, never acts by itself.
+  Situation-aware: while the link, the gateway or the internet is down you get one balloon for the
+  cause and one when it is back (with the duration), not one per program; a flapping line stays quiet
+  after the first drop; several stuck targets at once give one grouped balloon. Held-back alerts are in
+  the log. With connectivity checks off, internet targets from several programs failing within 20 s give
+  one "Internet may be down" balloon per outage. "Internet seems back" comes only when a new internet
+  connection succeeds; with no such evidence the state ends quietly after 10 minutes without a new
+  failure. After that, one program that keeps failing alone gets its own balloon. An internet address never gets a temporary-address
+  suggestion.
 - **VPN status** — WireGuard, OpenVPN, Windows native, Tailscale, ZeroTier: up/down, full vs split
   tunnel, change notifications.
 - **Captive-portal detection** with checks on.

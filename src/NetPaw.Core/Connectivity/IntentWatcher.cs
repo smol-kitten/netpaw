@@ -15,8 +15,13 @@ public enum StuckKind
     OffLinkNoReply,
 }
 
-public sealed record StuckTarget(string Remote, int Port, int Pid, string Process, StuckKind Kind, ReachDecision Decision, DateTimeOffset Since)
+/// <param name="OnLink">The target is in a subnet of the work adapter.</param>
+public sealed record StuckTarget(string Remote, int Port, int Pid, string Process, StuckKind Kind, ReachDecision Decision, DateTimeOffset Since, bool OnLink = false)
 {
+    /// <summary>An internet target: off-link and not a private (RFC 1918, link-local) address. A temporary address on the
+    /// LAN can never reach it, and an internet outage explains why it does not answer.</summary>
+    public bool Internet => !OnLink && Net.IpMath.IsIPv4(Remote) && !Net.IpMath.IsPrivate(Remote);
+
     /// <summary>How long this connection attempt has been stuck, in whole seconds.</summary>
     public int SecondsWaiting(DateTimeOffset now) => (int)(now - Since).TotalSeconds;
 }
@@ -98,6 +103,6 @@ public sealed class IntentWatcher(int ownPid, Func<int, string?> processName)
     {
         string name;
         try { name = processName(e.Pid) ?? $"pid {e.Pid}"; } catch (Exception) { name = $"pid {e.Pid}"; }
-        return new StuckTarget(e.Remote, e.Port, e.Pid, name, Classify(e.Remote, adapter, arp), ReachResolver.Resolve(e.Remote, adapter, profiles, presets, defaultPrefix), since);
+        return new StuckTarget(e.Remote, e.Port, e.Pid, name, Classify(e.Remote, adapter, arp), ReachResolver.Resolve(e.Remote, adapter, profiles, presets, defaultPrefix), since, adapter?.Covers(e.Remote) ?? false);
     }
 }

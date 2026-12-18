@@ -37,6 +37,10 @@ sealed class TrayApp : ApplicationContext
     readonly IntentWatcher _intent = new(Environment.ProcessId, pid => { try { return Process.GetProcessById(pid).ProcessName; } catch (Exception) { return null; } });
     readonly ITcpTable _tcpTable = OperatingSystem.IsWindows() ? new IpHelperTcpTable() : new NullTcpTable();
     readonly List<(Advisory Advisory, DateTimeOffset At)> _intentAdvisories = [];
+    readonly ToastGate _gate = new();   // the connection state gates the intent and outage balloons (operator report 2026-12-17)
+    DateTimeOffset _gateCheckAsked;
+    /// <summary>The gate's clock: monotonic (a wall-clock jump must not end a hold or stretch an outage).</summary>
+    static DateTimeOffset Mono() => DateTimeOffset.UnixEpoch.AddMilliseconds(Environment.TickCount64);
     bool _intentSampling;
     /// <summary>Advice rows from the intent watcher (kept 10 min), rendered after the adapter advice.</summary>
     public IReadOnlyList<Advisory> IntentAdvisories => _intentAdvisories.Select(x => x.Advisory).ToList();
@@ -118,6 +122,7 @@ sealed class TrayApp : ApplicationContext
         RefreshState();
         _checkTimer.Tick += (_, _) => { Watchdog(); _ = RunCheck(); };
         _intentTimer.Tick += (_, _) => _ = Guarded("intent", IntentSample);
+        _gate.Log = line => _svc.Store.Log(line);   // suppressed balloons stay readable in the log
         _confirm.Tick += (_, _) => { _confirm.Stop(); _ = RunCheck(); };
         ConfigureChecks();
         // Instant reaction to cable pulls / address changes, on top of the periodic probe.
@@ -161,7 +166,8 @@ sealed class TrayApp : ApplicationContext
         {
             var now = DateTimeOffset.Now;
             _intentAdvisories.RemoveAll(x => now - x.At >= IntentWatcher.Cooldown);
-            var rows = await Task.Run(_tcpTable.SynSent);
+            var (rows, established) = await Task.Run(_tcpTable.Rows);
+            _gate.Established(established, Mono());                                   // a new internet connection ends an inferred outage
             var rp = _svc.Settings.Repair; _intent.MinSamples = rp.IntentMinSamples; _intent.IgnoreTargets = rp.IntentIgnoreTargets; _intent.IgnoreProcesses = rp.IntentIgnoreProcesses;
             var stuck = _intent.Sample(rows, now);
             if (rows.Count > 0) _svc.Store.Verbose("intent", $"sample at {now:HH:mm:ss.fff}: {rows.Count} syn_sent [{string.Join(" ", rows.Select(r => $"{r.Remote}:{r.Port}/{r.LocalPort}#{r.Pid}"))}] stuck={stuck.Count}");
@@ -173,15 +179,26 @@ sealed class TrayApp : ApplicationContext
             {
                 var t = _intent.Describe(endpoint, since, work, arp, _svc.Profiles, _svc.Presets, _svc.Settings.ReachDefaultPrefix);
                 var adv = Advisor.FromStuck(t, now);
-                _intentAdvisories.Add((adv, now));
                 _svc.Store.Verbose("intent", $"{adv.Title}: {adv.Text}");
-                Notify(adv.Title, adv.Text, adv.Severity == AdvisorySeverity.Warning ? ToolTipIcon.Warning : ToolTipIcon.Info, force: true);
+                _gate.Stuck(t, adv, Mono());                                          // shown, grouped, held or suppressed by ApplyGate
                 if (_svc.Settings.Repair.IncidentLog) (_incidents ??= new IncidentLog(_svc.Store.IncidentsFile)).Append(new Incident(now, work.Name, "intent", "", t.Kind.ToString(), $"{adv.Title} — {adv.Text}", []));
                 TelemetryHost.Event("intent", t.Kind.ToString(), t.Decision.Kind.ToString());
             }
-            _toast?.Render(_snapshot);
         }
-        finally { _intentSampling = false; }
+        finally { _intentSampling = false; ApplyGate(); }
+    }
+
+    /// <summary>Shows what the gate lets through: the cause and recovery balloons, one (grouped) intent balloon; held
+    /// internet targets ask for a fresh state check (checks on only; RunCheck coalesces; at most one ask per ToastGate.CheckAskGap).</summary>
+    void ApplyGate()
+    {
+        var now = DateTimeOffset.Now; var mono = Mono();
+        var g = _gate.Flush(mono);
+        if (g.InferenceEnded) _intentAdvisories.RemoveAll(x => x.Advisory.Title == ToastGate.MayBeDown);
+        foreach (var a in g.ForPanel) _intentAdvisories.Add((a, now));
+        foreach (var t in g.Toasts) Notify(t.Title, t.Text, t.Warning ? ToolTipIcon.Warning : ToolTipIcon.Info, force: true);
+        if (g.NeedsCheck && mono - _gateCheckAsked >= ToastGate.CheckAskGap) { _gateCheckAsked = mono; _ = RunCheck(); }
+        if (g.ForPanel.Count > 0 || g.Toasts.Count > 0) _toast?.Render(_snapshot);
     }
 
     // ---- loop health: adaptive cadence, watchdog, guarded background work ------------------------
@@ -253,6 +270,8 @@ sealed class TrayApp : ApplicationContext
             if (readersDue && snap.Link && snap.HasAddress && OperatingSystem.IsWindows()) { try { snap = snap with { Routes = await Task.Run(() => RouteTable.ReadAll(_svc.Runner), ct) }; } catch (Exception ex) { _svc.Store.Log("routes", ex.Message); } }
             _svc.Store.Verbose("check", $"round {_tick} on {snap.Adapter?.Name ?? "-"}: {snap.State}{(readersDue ? " (readers)" : "")}");
             _previous = _snapshot; _snapshot = snap;
+            _gate.Observe(snap.State, Mono(), _svc.Settings.Checks.Enabled);
+            ApplyGate();                                  // a recovery balloon, held targets this fresh check decides
             _advisories = _svc.Settings.Repair.DhcpAdvisory ? Advisor.Analyze(snap, _adapters) : [];
             var secondaries = AdapterSelector.Secondaries(_adapters, work);
             Secondaries = secondaries.Count == 0 ? [] : await Task.Run(() => _checker.CheckSecondaries(secondaries, _svc.Settings.Checks, ct), ct);
@@ -319,8 +338,10 @@ sealed class TrayApp : ApplicationContext
                         _svc.Store.Log($"monitor: {change.From} -> {change.To}: {change.Text}");
                         TelemetryHost.Event("monitor", change.To.ToString(), change.From.ToString());
                         TelemetryHost.Export(_svc, change.IsProblem ? "warn" : "info", change.Title + ": " + change.Text, new() { ["adapter"] = snap.Adapter?.Name, ["from"] = change.From.ToString(), ["to"] = change.To.ToString(), ["kind"] = change.IsProblem ? "problem" : "recovery" }, isIncident: true);
-                        Notify(change.Title, change.Text, change.IsProblem ? ToolTipIcon.Warning : ToolTipIcon.Info, force: true);
                     }
+                    // The gate decides the balloon: flapping lines stay quiet, a recovery comes with the outage's duration.
+                    if (_gate.StateChange(change, Mono(), _svc.Settings.Checks.MonitorMode || linkEvent) is { } st)
+                        Notify(st.Title, st.Text, st.Warning ? ToolTipIcon.Warning : ToolTipIcon.Info, force: true);
                 }
             }
             // Path MTU once per link-up (checks on): ~10 DF pings, then the advisor sees it on every later tick.
