@@ -169,6 +169,7 @@ sealed class TrayApp : ApplicationContext
             var (rows, established) = await Task.Run(_tcpTable.Rows);
             _gate.Established(established, Mono());                                   // a new internet connection ends an inferred outage
             var rp = _svc.Settings.Repair; _intent.MinSamples = rp.IntentMinSamples; _intent.IgnoreTargets = rp.IntentIgnoreTargets; _intent.IgnoreProcesses = rp.IntentIgnoreProcesses;
+            if (rows is null) { _svc.Store.Verbose("intent", $"sample at {now:HH:mm:ss.fff}: TCP table read failed, sample skipped"); return; }
             var stuck = _intent.Sample(rows, now);
             if (rows.Count > 0) _svc.Store.Verbose("intent", $"sample at {now:HH:mm:ss.fff}: {rows.Count} syn_sent [{string.Join(" ", rows.Select(r => $"{r.Remote}:{r.Port}/{r.LocalPort}#{r.Pid}"))}] stuck={stuck.Count}");
             if (stuck.Count == 0) return;

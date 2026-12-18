@@ -15,9 +15,9 @@ public sealed record TcpEndpoint(string Remote, int Port, int Pid, string Local,
 public interface ITcpTable
 {
     IReadOnlyList<TcpEndpoint> SynSent();
-    /// <summary>SYN_SENT and ESTABLISHED rows from one read. Established null = not known (the read failed, or this
-    /// table does not read them): callers must not treat it as "no connections".</summary>
-    (IReadOnlyList<TcpEndpoint> SynSent, IReadOnlyList<TcpEndpoint>? Established) Rows() => (SynSent(), null);
+    /// <summary>SYN_SENT and ESTABLISHED rows from one read. Null = not known: both null when the read failed,
+    /// Established null when this table does not read them. Callers must not treat null as "no connections".</summary>
+    (IReadOnlyList<TcpEndpoint>? SynSent, IReadOnlyList<TcpEndpoint>? Established) Rows() => (SynSent(), null);
 }
 
 public sealed class NullTcpTable : ITcpTable
@@ -40,15 +40,15 @@ public sealed class IpHelperTcpTable : ITcpTable
     [DllImport("iphlpapi.dll")]   // DllImport, not LibraryImport: Core builds without unsafe code
     static extern uint GetExtendedTcpTable(IntPtr table, ref int size, [MarshalAs(UnmanagedType.Bool)] bool order, int family, int tableClass, uint reserved);
 
-    public IReadOnlyList<TcpEndpoint> SynSent() => Rows().SynSent;
+    public IReadOnlyList<TcpEndpoint> SynSent() => Rows().SynSent ?? [];
 
-    /// <summary>A failed read returns no rows and Established null. The table can grow between the size query and the read
+    /// <summary>A failed read returns (null, null). The table can grow between the size query and the read
     /// (a retry storm opens sockets fast), so the buffer is padded and the read retried a few times.</summary>
-    public (IReadOnlyList<TcpEndpoint> SynSent, IReadOnlyList<TcpEndpoint>? Established) Rows()
+    public (IReadOnlyList<TcpEndpoint>? SynSent, IReadOnlyList<TcpEndpoint>? Established) Rows()
     {
         var size = 0;
         GetExtendedTcpTable(IntPtr.Zero, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0);
-        if (size <= 0) return ([], null);
+        if (size <= 0) return (null, null);
         var buf = IntPtr.Zero;
         try
         {
@@ -60,7 +60,7 @@ public sealed class IpHelperTcpTable : ITcpTable
                 buf = Marshal.AllocHGlobal(size);
                 rc = GetExtendedTcpTable(buf, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0);
             }
-            if (rc != 0) return ([], null);
+            if (rc != 0) return (null, null);
             var count = Marshal.ReadInt32(buf);
             var list = new List<TcpEndpoint>(); var est = new List<TcpEndpoint>();
             var rowSize = Marshal.SizeOf<MIB_TCPROW_OWNER_PID>();
