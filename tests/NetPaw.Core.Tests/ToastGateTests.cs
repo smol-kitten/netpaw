@@ -26,6 +26,9 @@ public class ToastGateTests
         g.Observe(s, from.AddSeconds(seconds), checksOn);
     }
 
+    /// <summary>An ESTABLISHED row (the evidence a new connection got through).</summary>
+    static TcpEndpoint E(string remote, int localPort) => new(remote, 443, 100, "10.0.0.5", localPort);
+
     static Transitions.Change Ch(NetState from, NetState to, string title) => new(from, to, title, "x", Snapshot.IsProblem(to));
 
     [Fact]
@@ -165,13 +168,16 @@ public class ToastGateTests
         Assert.False(r.NeedsCheck);                                           // no probe round with checks off
         var one = Assert.Single(r.Toasts);
         Assert.Equal("Internet may be down", one.Title); Assert.Contains("chrome, Teams, OneDrive and 1 more", one.Text);
-        Assert.Empty(r.ForPanel);
+        Assert.Equal("Internet may be down", Assert.Single(r.ForPanel).Title);   // the state, not one line per program
         // A LAN target still shows while the internet is inferred down.
         Stuck(g, T("192.168.1.20", "nas-sync", Down.AddSeconds(20), onLink: true, port: 445, kind: ReachKind.AlreadyReachable), Down.AddSeconds(20));
         Assert.Equal("nas-sync cannot reach 192.168.1.20:445", Assert.Single(g.Flush(Down.AddSeconds(20)).Toasts).Title);
-        // No more internet failures: the window lapses, one "seems back" balloon ends it.
-        Assert.Empty(g.Flush(Down.AddSeconds(30)).Toasts);
-        var back = Assert.Single(g.Flush(Down.AddSeconds(34)).Toasts);
+        // The failures stop, but that is no evidence (the watcher reports each address once per 10 min): no "back".
+        Assert.Empty(g.Flush(Down.AddSeconds(60)).Toasts);
+        // A new internet connection completes: that is the evidence, one "seems back" balloon.
+        g.Established([E("140.82.112.3", 50001)], Down.AddSeconds(90));
+        g.Established([E("140.82.112.3", 50001), E("151.101.1.69", 50002)], Down.AddSeconds(92));
+        var back = Assert.Single(g.Flush(Down.AddSeconds(92)).Toasts);
         Assert.Equal("Internet seems back", back.Title); Assert.Contains("4 program alerts were held back", back.Text);
         // A single internet target with checks off is just that program.
         var g2 = new ToastGate();
@@ -188,43 +194,67 @@ public class ToastGateTests
         Hold(g, NetState.ChecksOff, Down, checksOn: false);
         var procs = new[] { "chrome", "Teams", "OneDrive", "Spotify", "Outlook" };
         var toasts = new List<GateToast>();
-        for (var s = 0; s <= 60; s += 2)
+        for (var s = 0; s <= 1800; s += 2)                                    // a 30-minute outage; nothing recovers
         {
             var at = Down.AddSeconds(10 + s);
             if (s % 6 == 0 && s / 6 < procs.Length) Stuck(g, T($"20.{s}.1.1", procs[s / 6], at.AddSeconds(-6)), at);   // one every 6 s
+            g.Established([E("140.82.112.3", 50001)], at);                    // a connection from before the outage: not new
             var r = g.Flush(at);
             Assert.False(r.NeedsCheck);
             toasts.AddRange(r.Toasts);
         }
-        // One balloon for the burst, one when it stops (last report +34 s, window 20 s); none per program.
-        Assert.Equal(["Internet may be down", "Internet seems back"], toasts.Select(t => t.Title));
+        // One balloon for the outage; no "back" without evidence (the reports stop after +34 s, the internet does not
+        // come back); after 10 min without a new failure the inference ends quietly. None per program.
+        Assert.Equal(["Internet may be down"], toasts.Select(t => t.Title));
+        Assert.Contains(g.Suppressed, x => x.Contains("no evidence the internet is back"));
         Assert.Equal(5, g.Suppressed.Count(x => x.Contains("probably down")));
     }
 
     [Fact]
-    public void Review5B_one_program_failing_on_after_the_burst_ends_the_inference_and_gets_its_own_balloon()
+    public void Review5B_back_on_evidence_then_one_program_failing_alone_gets_its_own_balloon()
     {
         var g = new ToastGate();
         Hold(g, NetState.ChecksOff, Down, checksOn: false);
+        g.Established([E("140.82.112.3", 50001)], Down);
         Stuck(g, T("20.0.1.1", "chrome", Down), Down.AddSeconds(10));
         Stuck(g, T("20.1.1.1", "Teams", Down), Down.AddSeconds(10));
         Stuck(g, T("20.2.1.1", "updater", Down), Down.AddSeconds(10));
-        Assert.Equal("Internet may be down", Assert.Single(g.Flush(Down.AddSeconds(10)).Toasts).Title);
-        // The updater keeps retrying a dead service on new addresses every 10 s for 10 minutes; nobody else fails.
+        var start = g.Flush(Down.AddSeconds(10));
+        Assert.Equal("Internet may be down", Assert.Single(start.Toasts).Title);
+        Assert.Contains(start.ForPanel, a => a.Title == "Internet may be down");   // the panel shows the state too
+        // The updater keeps failing on new addresses: still the outage, silent, no "back".
         var toasts = new List<GateToast>();
-        for (var s = 12; s <= 600; s += 2)
+        for (var s = 12; s <= 120; s += 2)
         {
-            if (s % 10 == 0) Stuck(g, T($"30.{s % 250}.{s / 250}.1", "updater", Down.AddSeconds(s - 6)), Down.AddSeconds(s));
+            if (s % 10 == 0) Stuck(g, T($"30.{s}.0.1", "updater", Down.AddSeconds(s - 6)), Down.AddSeconds(s));
+            g.Established([E("140.82.112.3", 50001)], Down.AddSeconds(s));
             toasts.AddRange(g.Flush(Down.AddSeconds(s)).Toasts);
         }
-        var back = toasts.Single(t => t.Kind == "recovery");
-        Assert.Equal("Internet seems back", back.Title);
-        Assert.Equal(0, toasts.IndexOf(back));                               // the first balloon after "may be down"
-        var own = toasts.Where(t => t.Kind == "intent").ToList();
-        Assert.NotEmpty(own);
-        Assert.All(own, t => Assert.StartsWith("updater cannot reach", t.Title));
-        Assert.True(own.Count <= 600 / (int)ToastGate.IntentGap.TotalSeconds);   // rate-limited, not one per retry
-        Assert.DoesNotContain(toasts, t => t.Title == "Internet may be down");
+        Assert.Empty(toasts);
+        // A new internet connection completes: one "seems back"; the updater's next failure is its own balloon.
+        g.Established([E("140.82.112.3", 50001), E("13.107.42.14", 50010)], Down.AddSeconds(122));
+        Assert.Equal("Internet seems back", Assert.Single(g.Flush(Down.AddSeconds(122)).Toasts).Title);
+        Stuck(g, T("30.200.0.1", "updater", Down.AddSeconds(124)), Down.AddSeconds(130));
+        Assert.Empty(g.Flush(Down.AddSeconds(131)).Toasts);                   // waits for others to join
+        Assert.Equal("updater cannot reach 30.200.0.1:443", Assert.Single(g.Flush(Down.AddSeconds(146)).Toasts).Title);
+    }
+
+    [Fact]
+    public void Negative_no_inference_for_one_program_with_three_dead_hosts_or_two_programs_with_one_host()
+    {
+        var g = new ToastGate();
+        Hold(g, NetState.ChecksOff, Down, checksOn: false);
+        for (var i = 0; i < 3; i++) Stuck(g, T($"20.{i}.1.1", "updater", Down), Down.AddSeconds(10 + i));
+        var one = Assert.Single(g.Flush(Down.AddSeconds(30)).Toasts);
+        Assert.Equal("updater cannot reach 3 targets", one.Title);
+
+        var g2 = new ToastGate();
+        Hold(g2, NetState.ChecksOff, Down, checksOn: false);
+        Stuck(g2, T("20.0.1.1", "chrome", Down), Down.AddSeconds(10));
+        Stuck(g2, T("20.0.1.1", "Teams", Down), Down.AddSeconds(11));
+        var two = Assert.Single(g2.Flush(Down.AddSeconds(30)).Toasts);
+        Assert.Equal("2 programs cannot reach 1 target", two.Title);
+        Assert.DoesNotContain(g.Suppressed.Concat(g2.Suppressed), x => x.Contains("probably down"));
     }
 
     [Fact]

@@ -19,9 +19,10 @@ public sealed record GateResult(IReadOnlyList<GateToast> Toasts, IReadOnlyList<A
 /// it got stuck (so a connection stuck just before the recovery does not toast right after "Internet is back").</item>
 /// <item>Checks off (the default): no probe knows about the internet, so internet targets from several programs failing
 /// within <see cref="InferWindow"/> count as "internet may be down": one balloon, their own balloons held back. A new
-/// internet target waits <see cref="InferDelay"/> for others to join. The inference lasts only while the burst does: when
-/// fewer targets or programs fail within the window, one "seems back" balloon ends it, and the targets still failing in
-/// the window get their own balloon (one program retrying a dead service is that program, not the internet).</item>
+/// internet target waits <see cref="InferDelay"/> for others to join. One such balloon per outage: it ends only on
+/// evidence (<see cref="Established"/>: a new connection to an internet address completed), with one "seems back"
+/// balloon, or quietly after <see cref="InferQuiet"/> without a new failure. The watcher reports each address once per
+/// 10 min, so the end of a burst is no evidence. After the end, a program failing alone gets its own balloon.</item>
 /// <item>What no cause explains (a silent LAN host, anything while only DNS fails) still shows; several at once give one
 /// grouped balloon; intent balloons are rate-limited (<see cref="IntentGap"/>).</item>
 /// <item>A drop within <see cref="FlapCooldown"/> of the last one ending is flapping and stays silent, until the outage
@@ -39,6 +40,7 @@ public sealed class ToastGate
     public static readonly TimeSpan FlapLongOutage = TimeSpan.FromMinutes(3);
     public static readonly TimeSpan InferDelay = TimeSpan.FromSeconds(15);   // three reports a few seconds apart still meet
     public static readonly TimeSpan InferWindow = TimeSpan.FromSeconds(20);
+    public static readonly TimeSpan InferQuiet = TimeSpan.FromMinutes(10);
     /// <summary>How often the tray may ask for a state check for held targets: well under <see cref="MaxHold"/>, so a held
     /// target is judged against a check that ran after it, not the state before the outage.</summary>
     public static readonly TimeSpan CheckAskGap = TimeSpan.FromSeconds(10);
@@ -69,7 +71,9 @@ public sealed class ToastGate
     // Checks off: recent internet reports, and the inferred outage they make.
     readonly List<(StuckTarget Target, Advisory Advisory, DateTimeOffset At)> _netReports = [], _inferSuppressed = [];
     bool _inferred, _inferAnnounced;
-    DateTimeOffset _inferSince;
+    DateTimeOffset _inferSince, _lastNetFailure;
+    HashSet<string>? _established;
+    bool _evidence;
     int _inferHeld;
     GateToast? _recovery;
 
@@ -195,7 +199,16 @@ public sealed class ToastGate
     {
         _held.Add((target, advisory, at));
         _netReports.RemoveAll(x => at - x.At > InferWindow);
-        if (target.Internet) _netReports.Add((target, advisory, at));
+        if (target.Internet) { _netReports.Add((target, advisory, at)); _lastNetFailure = at; }
+    }
+
+    /// <summary>The ESTABLISHED rows of the TCP table, each watcher sample. A connection to an internet address that was
+    /// not established in the previous sample completed its handshake just now: the evidence that ends an inferred outage.</summary>
+    public void Established(IEnumerable<Net.TcpEndpoint> rows, DateTimeOffset at)
+    {
+        var now = rows.Where(r => Net.IpMath.IsIPv4(r.Remote) && !Net.IpMath.IsPrivate(r.Remote)).Select(r => r.Key).ToHashSet();
+        if (_inferred && _established is { } before && now.Any(k => !before.Contains(k))) _evidence = true;
+        _established = now;
     }
 
     /// <summary>The cause around a moment: the last observation at or before it, and the first one after it (the check that
@@ -284,37 +297,39 @@ public sealed class ToastGate
     }
 
     /// <summary>Checks off: internet targets from several programs failing within <see cref="InferWindow"/> are the
-    /// internet. Starts the inferred outage on such a burst and ends it as soon as the window no longer holds one.</summary>
+    /// internet. Starts the inferred outage on such a burst; ends it on evidence or after a long quiet.</summary>
     void InferInternet(DateTimeOffset at, List<GateToast> toasts, List<Advisory> panel)
     {
         _netReports.RemoveAll(x => at - x.At > InferWindow);
-        var burst = _netReports.Select(x => x.Target.Remote).Distinct().Count() >= InferTargets
-                 && _netReports.Select(x => x.Target.Process).Distinct().Count() >= InferPrograms;
-        if (burst && !_inferred)
+        if (_inferred)
         {
-            _inferred = true; _inferSince = _netReports.Min(x => x.At); _inferHeld = 0; _inferSuppressed.Clear();
-            var procs = _netReports.Select(x => x.Target.Process).Distinct().ToList();
-            var who = procs.Count <= GroupLines ? string.Join(", ", procs) : $"{string.Join(", ", procs.Take(GroupLines))} and {procs.Count - GroupLines} more";
-            var text = $"{who} get no answer from {_netReports.Select(x => x.Target.Remote).Distinct().Count()} internet addresses. NetPaw holds back per-program alerts while this lasts. Turn on connectivity checks for a definite answer.";
-            _inferAnnounced = _lastInferToast is not { } li || at - li >= FlapCooldown;
-            if (_inferAnnounced) { _lastInferToast = at; toasts.Add(new GateToast("Internet may be down", text, true, "cause")); }
-            else Suppress($"already said within {Duration(FlapCooldown)}", $"Internet may be down: {text}");
+            if (_evidence) EndInference(at, toasts, panel);
+            else if (at - _lastNetFailure >= InferQuiet) EndInference(at, null, panel, $"no new failed internet connection for {Duration(InferQuiet)}, and no evidence the internet is back");
+            _evidence = false;
+            return;
         }
-        else if (!burst && _inferred) EndInference(at, toasts, panel);
+        _evidence = false;
+        if (_netReports.Select(x => x.Target.Remote).Distinct().Count() < InferTargets || _netReports.Select(x => x.Target.Process).Distinct().Count() < InferPrograms) return;
+        _inferred = true; _inferSince = _netReports.Min(x => x.At); _inferHeld = 0; _inferSuppressed.Clear();
+        var procs = _netReports.Select(x => x.Target.Process).Distinct().ToList();
+        var who = procs.Count <= GroupLines ? string.Join(", ", procs) : $"{string.Join(", ", procs.Take(GroupLines))} and {procs.Count - GroupLines} more";
+        var text = $"{who} get no answer from {_netReports.Select(x => x.Target.Remote).Distinct().Count()} internet addresses. NetPaw holds back per-program alerts until a new internet connection succeeds. Turn on connectivity checks for a definite answer.";
+        panel.Add(new Advisory(AdvisorySeverity.Warning, "Internet may be down", text, false));
+        _inferAnnounced = _lastInferToast is not { } li || at - li >= FlapCooldown;
+        if (_inferAnnounced) { _lastInferToast = at; toasts.Add(new GateToast("Internet may be down", text, true, "cause")); }
+        else Suppress($"already said within {Duration(FlapCooldown)}", $"Internet may be down: {text}");
     }
 
-    /// <summary>Ends the inferred outage: one "seems back" balloon (if "may be down" was shown). The held targets still in
-    /// the window go to the panel: they are the tail of the burst. A program that keeps failing reports new targets, and
-    /// with the inference over those get their own balloon.</summary>
-    void EndInference(DateTimeOffset at, List<GateToast>? toasts, List<Advisory>? panel)
+    /// <summary>Ends the inferred outage. With evidence (<paramref name="quiet"/> null): one "seems back" balloon, if "may be
+    /// down" was shown. Otherwise only a log line. Held targets still in the window go to the panel.</summary>
+    void EndInference(DateTimeOffset at, List<GateToast>? toasts, List<Advisory>? panel, string? quiet = null)
     {
-        var last = _netReports.Count > 0 ? _netReports.Max(x => x.At) : at - InferWindow;
-        var text = $"No burst of failed internet connections for {Duration(InferWindow)}; it lasted about {Duration(last - _inferSince)}."
+        var text = $"A new internet connection succeeded; failures were seen for about {Duration(at - _inferSince)}."
                  + (_inferHeld > 0 ? $" {_inferHeld} program alert{(_inferHeld == 1 ? " was" : "s were")} held back (see the log)." : "");
-        if (toasts is not null && _inferAnnounced) toasts.Add(new GateToast("Internet seems back", text, false, "recovery"));
-        else Suppress(toasts is null ? "checks turned on, the probes take over" : "\"may be down\" was not shown", $"Internet seems back: {text}");
+        if (quiet is null && toasts is not null && _inferAnnounced) toasts.Add(new GateToast("Internet seems back", text, false, "recovery"));
+        else Suppress(quiet ?? (toasts is null ? "checks turned on, the probes take over" : "\"may be down\" was not shown"), $"internet inference ended after {Duration(at - _inferSince)}");
         if (panel is not null) panel.AddRange(_inferSuppressed.Where(x => at - x.At <= InferWindow).Select(x => x.Advisory));
-        _inferred = false; _inferAnnounced = false; _inferHeld = 0; _inferSuppressed.Clear();
+        _inferred = false; _inferAnnounced = false; _inferHeld = 0; _inferSuppressed.Clear(); _netReports.Clear();
     }
 
     static GateToast Group(List<(StuckTarget Target, Advisory Advisory)> ready)
