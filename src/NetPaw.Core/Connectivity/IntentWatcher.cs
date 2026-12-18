@@ -47,9 +47,12 @@ public sealed class IntentWatcher(int ownPid, Func<int, string?> processName)
     /// <summary>Process names (without .exe, case-insensitive) that never produce a report.</summary>
     public IReadOnlyList<string> IgnoreProcesses { get; set; } = [];
 
-    /// <summary>Feeds one sample; returns the endpoints that were pending for <see cref="MinSamples"/> consecutive samples and are not in cooldown.</summary>
-    public List<(TcpEndpoint Endpoint, DateTimeOffset Since)> Sample(IReadOnlyList<TcpEndpoint> now, DateTimeOffset at)
+    /// <summary>Feeds one sample; returns the endpoints that were pending for <see cref="MinSamples"/> consecutive samples and are not in cooldown.
+    /// <paramref name="now"/> null = the table read failed: no sample, the pending streaks stay (an empty list would read
+    /// as "nothing stuck" and restart them, delaying the alert).</summary>
+    public List<(TcpEndpoint Endpoint, DateTimeOffset Since)> Sample(IReadOnlyList<TcpEndpoint>? now, DateTimeOffset at)
     {
+        if (now is null) return [];
         var stuck = new List<(TcpEndpoint, DateTimeOffset)>();
         var seen = new HashSet<string>();
         var min = Math.Max(2, MinSamples);

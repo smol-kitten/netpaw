@@ -29,6 +29,19 @@ public class IntentWatcherTests
     }
 
     [Fact]
+    public void AFailedTableReadSkipsTheSampleAndKeepsTheStreak()
+    {
+        // #162 review: a failed read used to arrive as an empty list, "nothing stuck", and restarted every streak.
+        var w = new IntentWatcher(999, _ => null);                                         // default: three samples
+        var cf = E("1.1.1.1", 443);
+        Assert.Empty(w.Sample([cf], T0));
+        Assert.Empty(w.Sample([cf], T0.AddSeconds(2)));
+        Assert.Empty(w.Sample(null, T0.AddSeconds(4)));                                     // the read failed
+        var (e, since) = Assert.Single(w.Sample([cf], T0.AddSeconds(6)));                   // third real sample: stuck
+        Assert.Equal("1.1.1.1", e.Remote); Assert.Equal(T0, since);
+    }
+
+    [Fact]
     public void DefaultNeedsThreeSamplesAndIgnoreListsSilenceTargetsAndPrograms()
     {
         // 0.14 report: an updater that retries for a few seconds toasted "cannot reach" every time. Default = 3 samples.
