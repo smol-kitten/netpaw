@@ -44,6 +44,8 @@ public static class IpMath
 
     /// <summary>100.64.0.0/10 (RFC 6598): carrier-grade NAT, also Tailscale and other VPN overlays.</summary>
     public static bool IsCarrierNat(string ip) => (ToUInt(ip) >> 22) == (0x6440_0000u >> 22);
+    /// <summary>198.18.0.0/15: the benchmark range, used by fake-IP proxies (Clash and similar) for local stand-in addresses.</summary>
+    public static bool IsBenchmark(string ip) => (ToUInt(ip) >> 17) == (0xC612_0000u >> 17);
 
     public static bool IsPrivate(string ip)
     {

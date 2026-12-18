@@ -15,8 +15,9 @@ public sealed record TcpEndpoint(string Remote, int Port, int Pid, string Local,
 public interface ITcpTable
 {
     IReadOnlyList<TcpEndpoint> SynSent();
-    /// <summary>SYN_SENT and ESTABLISHED rows from one read. Default: no ESTABLISHED rows.</summary>
-    (IReadOnlyList<TcpEndpoint> SynSent, IReadOnlyList<TcpEndpoint> Established) Rows() => (SynSent(), []);
+    /// <summary>SYN_SENT and ESTABLISHED rows from one read. Established null = not known (the read failed, or this
+    /// table does not read them): callers must not treat it as "no connections".</summary>
+    (IReadOnlyList<TcpEndpoint> SynSent, IReadOnlyList<TcpEndpoint>? Established) Rows() => (SynSent(), null);
 }
 
 public sealed class NullTcpTable : ITcpTable
@@ -41,17 +42,25 @@ public sealed class IpHelperTcpTable : ITcpTable
 
     public IReadOnlyList<TcpEndpoint> SynSent() => Rows().SynSent;
 
-    public (IReadOnlyList<TcpEndpoint> SynSent, IReadOnlyList<TcpEndpoint> Established) Rows()
+    /// <summary>A failed read returns no rows and Established null. The table can grow between the size query and the read
+    /// (a retry storm opens sockets fast), so the buffer is padded and the read retried a few times.</summary>
+    public (IReadOnlyList<TcpEndpoint> SynSent, IReadOnlyList<TcpEndpoint>? Established) Rows()
     {
         var size = 0;
         GetExtendedTcpTable(IntPtr.Zero, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0);
-        if (size <= 0) return ([], []);
-        var buf = Marshal.AllocHGlobal(size);
+        if (size <= 0) return ([], null);
+        var buf = IntPtr.Zero;
         try
         {
-            var rc = GetExtendedTcpTable(buf, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0);
-            if (rc == ERROR_INSUFFICIENT_BUFFER) { Marshal.FreeHGlobal(buf); buf = Marshal.AllocHGlobal(size); rc = GetExtendedTcpTable(buf, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0); }
-            if (rc != 0) return ([], []);
+            var rc = (uint)ERROR_INSUFFICIENT_BUFFER;
+            for (var attempt = 0; attempt < 4 && rc == ERROR_INSUFFICIENT_BUFFER; attempt++)
+            {
+                size += size / 4 + 4096;                                              // room for rows added meanwhile
+                if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
+                buf = Marshal.AllocHGlobal(size);
+                rc = GetExtendedTcpTable(buf, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0);
+            }
+            if (rc != 0) return ([], null);
             var count = Marshal.ReadInt32(buf);
             var list = new List<TcpEndpoint>(); var est = new List<TcpEndpoint>();
             var rowSize = Marshal.SizeOf<MIB_TCPROW_OWNER_PID>();
@@ -63,7 +72,7 @@ public sealed class IpHelperTcpTable : ITcpTable
             }
             return (list, est);
         }
-        finally { Marshal.FreeHGlobal(buf); }
+        finally { if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf); }
     }
 
     static int Port(uint networkOrder) => (int)(((networkOrder & 0xFF) << 8) | ((networkOrder >> 8) & 0xFF));

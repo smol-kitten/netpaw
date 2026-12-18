@@ -3,8 +3,9 @@ namespace NetPaw.Connectivity;
 /// <summary>A balloon the tray should show. <paramref name="Kind"/>: "cause", "recovery", "intent" or "state".</summary>
 public sealed record GateToast(string Title, string Text, bool Warning, string Kind);
 
-/// <summary>What one <see cref="ToastGate.Flush"/> decided: the balloons to show and the advisories for the panel.</summary>
-public sealed record GateResult(IReadOnlyList<GateToast> Toasts, IReadOnlyList<Advisory> ForPanel, bool NeedsCheck);
+/// <summary>What one <see cref="ToastGate.Flush"/> decided: the balloons to show and the advisories for the panel.
+/// <see cref="InferenceEnded"/>: the inferred "internet may be down" state ended; the panel drops its <see cref="ToastGate.MayBeDown"/> line.</summary>
+public sealed record GateResult(IReadOnlyList<GateToast> Toasts, IReadOnlyList<Advisory> ForPanel, bool NeedsCheck, bool InferenceEnded = false);
 
 /// <summary>
 /// Makes the "X cannot reach Y" balloons situation-aware (operator report 2026-12-17: one balloon per program while the
@@ -41,6 +42,8 @@ public sealed class ToastGate
     public static readonly TimeSpan InferDelay = TimeSpan.FromSeconds(15);   // three reports a few seconds apart still meet
     public static readonly TimeSpan InferWindow = TimeSpan.FromSeconds(20);
     public static readonly TimeSpan InferQuiet = TimeSpan.FromMinutes(10);
+    /// <summary>Title of the inferred-outage balloon and panel line.</summary>
+    public const string MayBeDown = "Internet may be down";
     /// <summary>How often the tray may ask for a state check for held targets: well under <see cref="MaxHold"/>, so a held
     /// target is judged against a check that ran after it, not the state before the outage.</summary>
     public static readonly TimeSpan CheckAskGap = TimeSpan.FromSeconds(10);
@@ -73,7 +76,7 @@ public sealed class ToastGate
     bool _inferred, _inferAnnounced;
     DateTimeOffset _inferSince, _lastNetFailure;
     HashSet<string>? _established;
-    bool _evidence;
+    bool _evidence, _inferEnded;
     int _inferHeld;
     GateToast? _recovery;
 
@@ -203,10 +206,13 @@ public sealed class ToastGate
     }
 
     /// <summary>The ESTABLISHED rows of the TCP table, each watcher sample. A connection to an internet address that was
-    /// not established in the previous sample completed its handshake just now: the evidence that ends an inferred outage.</summary>
-    public void Established(IEnumerable<Net.TcpEndpoint> rows, DateTimeOffset at)
+    /// not established in the previous sample completed its handshake just now: the evidence that ends an inferred outage.
+    /// <paramref name="rows"/> null = the table read failed: no sample, the baseline stays (an empty baseline would make
+    /// every connection look new). Private, 100.64/10 and 198.18/15 (fake-IP proxies) addresses are no evidence.</summary>
+    public void Established(IEnumerable<Net.TcpEndpoint>? rows, DateTimeOffset at)
     {
-        var now = rows.Where(r => Net.IpMath.IsIPv4(r.Remote) && !Net.IpMath.IsPrivate(r.Remote)).Select(r => r.Key).ToHashSet();
+        if (rows is null) return;
+        var now = rows.Where(r => Net.IpMath.IsIPv4(r.Remote) && !Net.IpMath.IsPrivate(r.Remote) && !Net.IpMath.IsBenchmark(r.Remote)).Select(r => r.Key).ToHashSet();
         if (_inferred && _established is { } before && now.Any(k => !before.Contains(k))) _evidence = true;
         _established = now;
     }
@@ -293,7 +299,8 @@ public sealed class ToastGate
                 toasts.Add(ready.Count == 1 ? new GateToast(ready[0].Advisory.Title, ready[0].Advisory.Text, ready[0].Advisory.Severity == AdvisorySeverity.Warning, "intent") : Group(ready));
             }
         }
-        return new GateResult(toasts, panel, needsCheck);
+        var ended = _inferEnded; _inferEnded = false;
+        return new GateResult(toasts, panel, needsCheck, ended);
     }
 
     /// <summary>Checks off: internet targets from several programs failing within <see cref="InferWindow"/> are the
@@ -314,9 +321,9 @@ public sealed class ToastGate
         var procs = _netReports.Select(x => x.Target.Process).Distinct().ToList();
         var who = procs.Count <= GroupLines ? string.Join(", ", procs) : $"{string.Join(", ", procs.Take(GroupLines))} and {procs.Count - GroupLines} more";
         var text = $"{who} get no answer from {_netReports.Select(x => x.Target.Remote).Distinct().Count()} internet addresses. NetPaw holds back per-program alerts until a new internet connection succeeds. Turn on connectivity checks for a definite answer.";
-        panel.Add(new Advisory(AdvisorySeverity.Warning, "Internet may be down", text, false));
+        panel.Add(new Advisory(AdvisorySeverity.Warning, MayBeDown, text, false));
         _inferAnnounced = _lastInferToast is not { } li || at - li >= FlapCooldown;
-        if (_inferAnnounced) { _lastInferToast = at; toasts.Add(new GateToast("Internet may be down", text, true, "cause")); }
+        if (_inferAnnounced) { _lastInferToast = at; toasts.Add(new GateToast(MayBeDown, text, true, "cause")); }
         else Suppress($"already said within {Duration(FlapCooldown)}", $"Internet may be down: {text}");
     }
 
@@ -329,7 +336,7 @@ public sealed class ToastGate
         if (quiet is null && toasts is not null && _inferAnnounced) toasts.Add(new GateToast("Internet seems back", text, false, "recovery"));
         else Suppress(quiet ?? (toasts is null ? "checks turned on, the probes take over" : "\"may be down\" was not shown"), $"internet inference ended after {Duration(at - _inferSince)}");
         if (panel is not null) panel.AddRange(_inferSuppressed.Where(x => at - x.At <= InferWindow).Select(x => x.Advisory));
-        _inferred = false; _inferAnnounced = false; _inferHeld = 0; _inferSuppressed.Clear(); _netReports.Clear();
+        _inferred = false; _inferAnnounced = false; _inferHeld = 0; _inferSuppressed.Clear(); _netReports.Clear(); _inferEnded = true;
     }
 
     static GateToast Group(List<(StuckTarget Target, Advisory Advisory)> ready)

@@ -239,6 +239,42 @@ public class ToastGateTests
         Assert.Equal("updater cannot reach 30.200.0.1:443", Assert.Single(g.Flush(Down.AddSeconds(146)).Toasts).Title);
     }
 
+    /// <summary>A gate in the inferred outage, with one internet connection from before it as the baseline.</summary>
+    static ToastGate Inferred()
+    {
+        var g = new ToastGate();
+        Hold(g, NetState.ChecksOff, Down, checksOn: false);
+        g.Established([E("140.82.112.3", 50001)], Down);
+        Stuck(g, T("20.0.1.1", "chrome", Down), Down.AddSeconds(10));
+        Stuck(g, T("20.1.1.1", "Teams", Down), Down.AddSeconds(10));
+        Stuck(g, T("20.2.1.1", "updater", Down), Down.AddSeconds(10));
+        Assert.Equal(ToastGate.MayBeDown, Assert.Single(g.Flush(Down.AddSeconds(10)).Toasts).Title);
+        return g;
+    }
+
+    [Fact]
+    public void Review6_a_failed_table_read_keeps_the_baseline_so_the_next_good_sample_is_no_evidence()
+    {
+        var g = Inferred();
+        g.Established(null, Down.AddSeconds(12));                            // the read failed
+        g.Established([E("140.82.112.3", 50001)], Down.AddSeconds(14));      // same connection as before: nothing new
+        var r = g.Flush(Down.AddSeconds(14));
+        Assert.Empty(r.Toasts); Assert.False(r.InferenceEnded);
+    }
+
+    [Fact]
+    public void Review6_a_new_connection_to_a_private_overlay_or_fake_ip_address_is_no_evidence()
+    {
+        var g = Inferred();
+        g.Established([E("140.82.112.3", 50001), E("192.168.1.20", 50002), E("100.100.1.1", 50003), E("198.18.0.7", 50004)], Down.AddSeconds(12));
+        Assert.Empty(g.Flush(Down.AddSeconds(12)).Toasts);
+        g.Established([E("140.82.112.3", 50001), E("13.107.42.14", 50005)], Down.AddSeconds(14));   // a real one
+        var r = g.Flush(Down.AddSeconds(14));
+        Assert.Equal("Internet seems back", Assert.Single(r.Toasts).Title);
+        Assert.True(r.InferenceEnded);                                         // the panel drops its "may be down" line
+        Assert.True(IpMath.IsBenchmark("198.19.255.1")); Assert.False(IpMath.IsBenchmark("198.20.0.1"));
+    }
+
     [Fact]
     public void Negative_no_inference_for_one_program_with_three_dead_hosts_or_two_programs_with_one_host()
     {

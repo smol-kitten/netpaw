@@ -194,6 +194,7 @@ sealed class TrayApp : ApplicationContext
     {
         var now = DateTimeOffset.Now; var mono = Mono();
         var g = _gate.Flush(mono);
+        if (g.InferenceEnded) _intentAdvisories.RemoveAll(x => x.Advisory.Title == ToastGate.MayBeDown);
         foreach (var a in g.ForPanel) _intentAdvisories.Add((a, now));
         foreach (var t in g.Toasts) Notify(t.Title, t.Text, t.Warning ? ToolTipIcon.Warning : ToolTipIcon.Info, force: true);
         if (g.NeedsCheck && mono - _gateCheckAsked >= ToastGate.CheckAskGap) { _gateCheckAsked = mono; _ = RunCheck(); }
