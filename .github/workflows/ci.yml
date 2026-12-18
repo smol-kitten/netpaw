@@ -625,12 +625,17 @@ jobs:
           prerelease: ${{ needs.build.outputs.prerelease == 'true' }}
           generate_release_notes: true
       - name: Tell the downstream repos (repository_dispatch; RELEASE_DISPATCH_TOKEN for both, else their hourly schedules pick the release up)
-        if: needs.build.outputs.prerelease != 'true' && (env.DISPATCH != '' || env.CATWINGET_ONLY != '')
+        # The secret check is in the script, not in `if:`: whether a step's own env is visible to its `if` is not
+        # something this step should depend on (#162 review); an empty secret just ends the step with a notice.
+        if: needs.build.outputs.prerelease != 'true'
         env:
           DISPATCH: ${{ secrets.RELEASE_DISPATCH_TOKEN }}
           CATWINGET_ONLY: ${{ secrets.CATWINGET_DISPATCH_TOKEN }}
           VER: ${{ needs.build.outputs.version }}
         run: |
+          if [ -z "$DISPATCH" ] && [ -z "$CATWINGET_ONLY" ]; then
+            echo "::notice::no dispatch token set: catwinget and netpaw-site pick the release up on their hourly schedules"; exit 0
+          fi
           body=$(python3 -c 'import json,sys; v=sys.argv[1]; print(json.dumps({"event_type":"netpaw-release","client_payload":{"version":v,"facts":f"https://github.com/smol-kitten/netpaw/releases/download/v{v}/NetPaw-{v}.winget.json"}}))' "$VER")
           # catwinget = the package source; netpaw-site = the download page, which tells netpaw-site-deploy itself once
           # its image is pushed (t-b34fd9: dispatching the deploy from here would redeploy before the new image exists).
