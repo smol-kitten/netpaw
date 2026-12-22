@@ -4,8 +4,8 @@ Prepared 2026-12-22 by the netpaw session. Nothing here is tagged or published. 
 install on a real PC needs the operator. This page lists the gates, the exact commands, what to check and
 the release text.
 
-Base: `main` at the time of the tag. Measured head when this page was written: `e506c16` (#164). 0.15.0 is
-at `a5cf4aa`. Between them: 84 commits.
+Base: `main` after #167 (`79b27bf`), that is `main` at `a7c240c` or later; agree the exact commit before the
+tag. 0.15.0 is at `a5cf4aa`. Between 0.15.0 and `e506c16` (#164): 84 commits; #166 (this page) and #167 add two.
 
 ## Why an rc first
 
@@ -28,13 +28,13 @@ So: tag `v0.16.0-rc.1`, run the gates on it, then tag `v0.16.0` on the same comm
 | 2 | Operator OK for the rc.1 tag push | operator | rc.1 |
 | 3 | rc.1 run green incl. `verify-signed` and `verify-windows`, 11 assets | netpaw reads | final |
 | 4 | t-be82a7 on a VM with the rc.1 MSI: (a) .NET 10 only → install refused by the launch condition, old service keeps running; (b) install .NET 11 Desktop Runtime → update works, service Running, UpdateTrust accepts the signed MSI; (c) clean winget install pulls the .NET 11 runtime | operator / VM slot | final |
-| 5 | CatWinget mirrors `Microsoft.DotNet.DesktopRuntime.11`. **Measured 2026-12-22: it does not** (only `DesktopRuntime.10/10.0.12`). winget resolves dependencies only inside the package's own source, so a CatWinget install of 0.16.0 fails until it is mirrored. | catwinget owner | final |
+| 5 | CatWinget mirrors `Microsoft.DotNet.DesktopRuntime.11` (task t-246c5a). **Measured 2026-12-22: it does not** (only `DesktopRuntime.10/10.0.12`). winget resolves dependencies only inside the package's own source, so a CatWinget install of 0.16.0 fails until it is mirrored. | catwinget owner | final |
 | 6 | `OPERATOR-TEST-162.md` on a real PC with rc.1 | operator | final |
 | 7 | Optional: secret `RELEASE_DISPATCH_TOKEN` (site rebuild on release). Not set today: the site then needs the manual promote below. | operator | nothing |
 
 ## Commands (operator)
 
-rc.1, from a clean checkout of `main` at the agreed commit `<sha>`:
+`<sha>` = `main` after #167 (`a7c240c` or a later agreed commit). rc.1, from a clean checkout:
 
 ```sh
 git fetch origin && git checkout <sha>
@@ -110,7 +110,7 @@ carries its own runtime. .NET 11 is an STS release: shorter support than an LTS 
 - Manual route deletion needs Admin by default; profile routes stay with ApplyProfile (#134).
 - Diagnose: a per-source reachability ladder with a verdict (CLI + tray) (#131).
 - Intent watcher: reports after 3 unanswered samples by default, with ignore lists for targets and programs
-  (#132).
+  (#132). A failed TCP table read skips the sample; a long run of failed reads restarts the count (#164, #167).
 
 ### Updates
 - **Update from CatWinget** (#118–#125): tray button, prerelease setting, `netpaw-cli update --source catwinget`;
