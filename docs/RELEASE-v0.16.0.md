@@ -29,8 +29,20 @@ So: tag `v0.16.0-rc.1`, run the gates on it, then tag `v0.16.0` on the same comm
 | 3 | rc.1 run green incl. `verify-signed` and `verify-windows`, 11 assets | netpaw reads | final |
 | 4 | t-be82a7 on a VM with the rc.1 MSI: (a) .NET 10 only → install refused by the launch condition, old service keeps running; (b) install .NET 11 Desktop Runtime → update works, service Running, UpdateTrust accepts the signed MSI; (c) clean winget install pulls the .NET 11 runtime | operator / VM slot | final |
 | 5 | CatWinget mirrors `Microsoft.DotNet.DesktopRuntime.11` (task t-246c5a). **Measured 2026-12-22: it does not** (only `DesktopRuntime.10/10.0.12`). winget resolves dependencies only inside the package's own source, so a CatWinget install of 0.16.0 fails until it is mirrored. | catwinget owner | final |
-| 6 | `OPERATOR-TEST-162.md` on a real PC with rc.1 | operator | final |
+| 6 | `TEST-0.16-balloons.md` on a real PC with rc.1 | operator | final |
 | 7 | Optional: secret `RELEASE_DISPATCH_TOKEN` (site rebuild on release). Not set today: the site then needs the manual promote below. | operator | nothing |
+
+## Gate status (2026-12-22 18:10Z)
+
+| # | Status |
+|---|--------|
+| 1 | Done for `9bb657c` (main after #168): CI green (push run). Recheck on the exact commit before the tag; commits merged with `[skip ci]` after this get one full run first. |
+| 2 | Open: operator. The earlier tag was refused (q-a51d, "no tag now"); the orchestrator asks again only when gate 5 is closed. |
+| 3 | Not possible before gate 2: it reads the rc.1 tag run. |
+| 4 | Not possible before gate 3: it needs the signed rc.1 MSI and a VM slot (task t-be82a7). |
+| 5 | Draft PR polo-nyan/catwinget#36 (DesktopRuntime.11 11.0.1, hashes checked by download). Its merge redeploys winget.goes.moe: orchestrator's call. |
+| 6 | Not possible before gate 3. The test list is ready: `TEST-0.16-balloons.md`. |
+| 7 | Optional, operator: the secret is not set; the manual site promote stays in "After the final release". |
 
 ## Commands (operator)
 
@@ -85,11 +97,14 @@ Do not retag a pushed tag. A fix after rc.1 gets `v0.16.0-rc.2`.
 version keeps running. winget and CatWinget install the runtime as a dependency. The standalone zip
 carries its own runtime. .NET 11 is an STS release: shorter support than an LTS release.
 
-### Quieter, situation-aware balloons (#162, #164)
+### Quieter, situation-aware balloons (#162, #164, #167)
 - While the link, the gateway or the internet is down you get one balloon for the cause and one when it is
   back (with the duration), not one per program. Held-back alerts are in the log.
-- With connectivity checks off, several programs failing on internet addresses give one "Internet may be
-  down" balloon; "Internet seems back" comes only when a new internet connection succeeds.
+- A program that fails before the connection check notices is held back up to 20 s and then judged against the
+  cause that held when it got stuck, so no "cannot reach" balloon arrives right after "Internet is back".
+- With connectivity checks off (the default), several programs failing on internet addresses give one
+  "Internet may be down" balloon per outage, also shown in the panel. "Internet seems back" comes only when a
+  new internet connection succeeds; with no such evidence the state ends quietly after 10 minutes.
 - A flapping line stays quiet after the first drop. Several stuck targets at once give one grouped balloon.
 - An internet or carrier-NAT address never gets "reach <ip>" or a temporary-address suggestion.
 
