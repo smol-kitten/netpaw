@@ -56,7 +56,11 @@ deny — it reverts to the last-known-good or default tiers. (An administrator m
 intent, including Renew, up to Admin via policy; "never deny-all" is about the unreadable-policy fallback, not a
 promise that any intent stays available once policy raises it.)
 
-Every decision writes one audit line to the service log: caller user + tier, intent, required tier, allow/deny.
+Every decision writes one audit line to the service log: caller user + tier, intent, required tier, allow/deny. The line also names where
+the required tier came from: `via=policy` (the live machine policy), `via=cache` (the last-known-good copy, because
+the policy is unreadable or invalid now), `via=default` (no override for this intent), or `via=floor(... asked X)`
+(an override below the intent's floor, raised to the floor). The first request that sees a new or changed policy
+logs it once: `policy loaded: {...}` or `policy changed: {old} -> {new}`.
 The apply line names the adapter by alias and interface index (0.17, G5), the id is in the request and the
 journal, never on a command line:
 
