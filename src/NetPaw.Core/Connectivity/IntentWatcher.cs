@@ -57,7 +57,7 @@ public sealed class IntentWatcher(int ownPid, Func<int, string?> processName)
     public List<(TcpEndpoint Endpoint, DateTimeOffset Since)> Sample(IReadOnlyList<TcpEndpoint>? now, DateTimeOffset at)
     {
         if (now is null) return [];
-        if (_lastGood is { } last && at - last > MaxGap) _pending.Clear();          // too long without a sample
+        if (_lastGood is { } good && at - good > MaxGap) _pending.Clear();          // too long without a sample
         _lastGood = at;
         var stuck = new List<(TcpEndpoint, DateTimeOffset)>();
         var seen = new HashSet<string>();
