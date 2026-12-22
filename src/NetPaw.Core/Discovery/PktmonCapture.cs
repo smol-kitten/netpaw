@@ -85,15 +85,20 @@ public sealed class PktmonCapture
     public sealed record Options(bool Shared = false, string? WorkDir = null);
 
     /// <summary>Why pktmon must not be touched right now, or null. <paramref name="status"/> is <c>pktmon status</c>,
-    /// <paramref name="filters"/> is <c>pktmon filter list</c>. Running capture or any filter not named NetPaw* = busy.</summary>
+    /// <paramref name="filters"/> is <c>pktmon filter list</c>. Running capture or any filter not named NetPaw* = busy.
+    /// The filter check does not read message text (it is localized, t-a29cca): filters come as a table with a dashed
+    /// separator line, so the rows below that line are the filters, and output without such a line is a message
+    /// ("No filters." in any language). The status check still reads the English "not running": on a localized
+    /// Windows it says busy, the safe side, until a language-neutral marker is measured on a VM.</summary>
     public static string? BusyReason(string status, string filters)
     {
         if (!status.Contains("not running", StringComparison.OrdinalIgnoreCase)) return "pktmon is busy: a capture is running (" + (status.Trim().Split('\n').FirstOrDefault()?.Trim() ?? "?") + ")";
-        if (filters.Contains("no filters", StringComparison.OrdinalIgnoreCase)) return null;
-        foreach (var raw in filters.Split('\n'))
+        var lines = filters.Split('\n').Select(l => l.Trim()).ToList();
+        var sep = lines.FindIndex(t => t.Length > 0 && t.Contains('-') && t.All(c => c == '-' || c == ' '));
+        if (sep < 0) return null;                                                     // no table: a message, no filters
+        foreach (var t in lines.Skip(sep + 1))
         {
-            var t = raw.Trim();
-            if (t.Length == 0 || t[0] == '#' || t.All(c => c == '-' || c == ' ')) continue;
+            if (t.Length == 0) continue;
             if (!t.Contains("NetPaw", StringComparison.OrdinalIgnoreCase)) return "pktmon is busy: filters not set by NetPaw are present (" + t + ")";
         }
         return null;

@@ -31,6 +31,19 @@ public class PktmonCaptureTests
     }
 
     [Fact]
+    public void TheFilterCheckDoesNotReadTheLocalizedMessage()
+    {
+        // t-a29cca (a): a German "no filters" message is not a foreign filter.
+        Assert.Null(PktmonCapture.BusyReason("Packet Monitor is not running.", "Keine Filter vorhanden.\r\n"));
+        Assert.Null(PktmonCapture.BusyReason("Packet Monitor is not running.", ""));
+        // A table is read by its rows, whatever the header language.
+        const string de = "#   Name          Protokoll   Port\r\n-   ----          ---------   ----\r\n";
+        Assert.Null(PktmonCapture.BusyReason("Packet Monitor is not running.", de + "1   NetPawLLDP    0x88CC\r\n"));
+        var why = PktmonCapture.BusyReason("Packet Monitor is not running.", de + "1   AdminDns      UDP        53\r\n");
+        Assert.NotNull(why); Assert.Contains("AdminDns", why);
+    }
+
+    [Fact]
     public void WorkDirMustExistAndMustNotBeAReparsePointNorHaveOne()
     {
         var root = Path.Combine(Path.GetTempPath(), "netpaw-tests", Path.GetRandomFileName());
