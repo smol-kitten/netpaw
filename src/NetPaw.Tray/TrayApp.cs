@@ -42,6 +42,7 @@ sealed class TrayApp : ApplicationContext
     /// <summary>The gate's clock: monotonic (a wall-clock jump must not end a hold or stretch an outage).</summary>
     static DateTimeOffset Mono() => DateTimeOffset.UnixEpoch.AddMilliseconds(Environment.TickCount64);
     bool _intentSampling;
+    int _tcpFails; DateTimeOffset _tcpFailLogged;
     /// <summary>Advice rows from the intent watcher (kept 10 min), rendered after the adapter advice.</summary>
     public IReadOnlyList<Advisory> IntentAdvisories => _intentAdvisories.Select(x => x.Advisory).ToList();
     Snapshot? _snapshot, _previous, _announced;
@@ -169,7 +170,17 @@ sealed class TrayApp : ApplicationContext
             var (rows, established) = await Task.Run(_tcpTable.Rows);
             _gate.Established(established, Mono());                                   // a new internet connection ends an inferred outage
             var rp = _svc.Settings.Repair; _intent.MinSamples = rp.IntentMinSamples; _intent.IgnoreTargets = rp.IntentIgnoreTargets; _intent.IgnoreProcesses = rp.IntentIgnoreProcesses;
-            if (rows is null) { _svc.Store.Verbose("intent", $"sample at {now:HH:mm:ss.fff}: TCP table read failed, sample skipped"); return; }
+            if (rows is null)
+            {
+                // Log the first failure of a run, then at most once a minute with the count.
+                if (_tcpFails++ == 0 || now - _tcpFailLogged >= TimeSpan.FromMinutes(1))
+                {
+                    _tcpFailLogged = now;
+                    _svc.Store.Verbose("intent", $"sample at {now:HH:mm:ss.fff}: TCP table read failed, sample skipped ({_tcpFails} in this run)");
+                }
+                return;
+            }
+            if (_tcpFails > 0) { _svc.Store.Verbose("intent", $"TCP table read works again after {_tcpFails} failed sample(s)"); _tcpFails = 0; }
             var stuck = _intent.Sample(rows, now);
             if (rows.Count > 0) _svc.Store.Verbose("intent", $"sample at {now:HH:mm:ss.fff}: {rows.Count} syn_sent [{string.Join(" ", rows.Select(r => $"{r.Remote}:{r.Port}/{r.LocalPort}#{r.Pid}"))}] stuck={stuck.Count}");
             if (stuck.Count == 0) return;

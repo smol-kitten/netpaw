@@ -42,6 +42,20 @@ public class IntentWatcherTests
     }
 
     [Fact]
+    public void ALongRunOfFailedReadsRestartsTheStreaks()
+    {
+        var w = new IntentWatcher(999, _ => null);                                         // default: three samples
+        var cf = E("1.1.1.1", 443);
+        Assert.Empty(w.Sample([cf], T0));
+        Assert.Empty(w.Sample([cf], T0.AddSeconds(2)));
+        for (var s = 4; s <= 20; s += 2) Assert.Empty(w.Sample(null, T0.AddSeconds(s)));  // 18 s of failed reads
+        Assert.Empty(w.Sample([cf], T0.AddSeconds(22)));                                    // first sight again
+        Assert.Empty(w.Sample([cf], T0.AddSeconds(24)));
+        var (e, since) = Assert.Single(w.Sample([cf], T0.AddSeconds(26)));
+        Assert.Equal("1.1.1.1", e.Remote); Assert.Equal(T0.AddSeconds(22), since);       // stuck since the new streak
+    }
+
+    [Fact]
     public void DefaultNeedsThreeSamplesAndIgnoreListsSilenceTargetsAndPrograms()
     {
         // 0.14 report: an updater that retries for a few seconds toasted "cannot reach" every time. Default = 3 samples.

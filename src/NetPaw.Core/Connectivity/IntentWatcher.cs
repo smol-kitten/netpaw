@@ -35,9 +35,13 @@ public sealed class IntentWatcher(int ownPid, Func<int, string?> processName)
 {
     public static readonly TimeSpan Cooldown = TimeSpan.FromMinutes(10);
     public const int MaxReported = 3;
+    /// <summary>Longest gap between two good samples that keeps the pending streaks. A longer run of failed table reads
+    /// means the streaks say nothing about now: they restart.</summary>
+    public static readonly TimeSpan MaxGap = TimeSpan.FromSeconds(10);
 
     readonly Dictionary<string, (TcpEndpoint Endpoint, DateTimeOffset First, int Seen)> _pending = [];
     readonly Dictionary<string, DateTimeOffset> _reported = [];
+    DateTimeOffset? _lastGood;
 
     /// <summary>How many consecutive samples (one per tick) a socket must sit in SYN_SENT before it is reported. 2 = the
     /// original behaviour (seen twice). A flaky updater that retries for a few seconds never reaches 3–4.</summary>
@@ -53,6 +57,8 @@ public sealed class IntentWatcher(int ownPid, Func<int, string?> processName)
     public List<(TcpEndpoint Endpoint, DateTimeOffset Since)> Sample(IReadOnlyList<TcpEndpoint>? now, DateTimeOffset at)
     {
         if (now is null) return [];
+        if (_lastGood is { } good && at - good > MaxGap) _pending.Clear();          // too long without a sample
+        _lastGood = at;
         var stuck = new List<(TcpEndpoint, DateTimeOffset)>();
         var seen = new HashSet<string>();
         var min = Math.Max(2, MinSamples);
