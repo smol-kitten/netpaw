@@ -24,3 +24,11 @@ release.
 Every release is Authenticode-signed with an RFC 3161 timestamp and comes with `SIGNATURES.md`
 (SHA-256 of each asset) and a verification recipe (`docs/signed-release.md`). The winget manifest
 refers to the exact signed bytes. The threat model is in `docs/threat-model.md`.
+
+## Build pipeline actions
+
+The CI workflows call the fleet's shared actions (`workcollection/fleet-actions`) by an exact release tag, for
+example `@v2.4.0`, not by a commit SHA. Those tags cannot change: the fleet-actions repository has an active
+ruleset for `refs/tags/v*` (no deletion, no update, no non-fast-forward, no bypass actor). Dependabot raises the
+tag. Code scanning flags these calls as `actions/unpinned-tag`; the alerts are dismissed as "won't fix" with
+this reason (decision 2026-12-22). Third-party actions from `actions/*` are used by major tag.
