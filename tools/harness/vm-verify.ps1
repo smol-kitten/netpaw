@@ -147,6 +147,21 @@ if (Get-Service netpaw-svc -ErrorAction SilentlyContinue) {
   sc.exe start netpaw-svc | Out-Null; Start-Sleep 3
   if ((Get-Service netpaw-svc).Status -eq 'Running' -and ($(& $cli service status 2>&1; $LASTEXITCODE) -eq 0)) { R 'root-nosystem-restored' 'service running with the MSI ACL again' } else { Bad 'root-nosystem-restored' "status=$((Get-Service netpaw-svc).Status)" }
 }
+# --- t-a29cca (a): measurement only, never a failure. PktmonCapture.BusyReason still reads the English "not running";
+# record what a language-neutral marker could be: the exit codes of `pktmon status` / `pktmon filter list`, idle and
+# while a capture runs, and whether the ETW session list names PktMon. Run once on an en-US and once on a de-DE clone.
+$pk = "$env:SystemRoot\System32\pktmon.exe"
+if (Test-Path $pk) {
+  $flat = { param($x) (($x | Out-String) -replace '\s+', ' ').Trim() }
+  $etwOf = { (logman query -ets 2>&1 | Select-String -SimpleMatch 'PktMon' | Select-Object -First 1 | Out-String).Trim() }
+  $s0 = & $pk status 2>&1; $c0 = $LASTEXITCODE; $f0 = & $pk filter list 2>&1; $fc0 = $LASTEXITCODE; $e0 = & $etwOf
+  & $pk filter add NetPawProbe -d 0x88CC 2>&1 | Out-Null
+  & $pk start --capture -f "$env:TEMP\np-probe.etl" 2>&1 | Out-Null
+  $s1 = & $pk status 2>&1; $c1 = $LASTEXITCODE; $f1 = & $pk filter list 2>&1; $fc1 = $LASTEXITCODE; $e1 = & $etwOf
+  & $pk stop 2>&1 | Out-Null; & $pk filter remove 2>&1 | Out-Null; Remove-Item "$env:TEMP\np-probe.etl" -ErrorAction SilentlyContinue
+  R 'pktmon-idle' "ui=$((Get-UICulture).Name) status-rc=$c0 filter-rc=$fc0 etw='$e0' status='$(& $flat $s0)' filters='$(& $flat $f0)'"
+  R 'pktmon-running' "status-rc=$c1 filter-rc=$fc1 etw='$e1' status='$(& $flat $s1)' filters='$(& $flat $f1)'"
+} else { R 'pktmon-idle' 'pktmon.exe not found' }
 if ($Msi) {
   $p = Start-Process msiexec.exe -ArgumentList "/x `"$Msi`" /qn" -Wait -PassThru
   if ($p.ExitCode -eq 0 -and -not (Get-Service netpaw-svc -ErrorAction SilentlyContinue)) { R 'uninstall' 'msiexec exit 0, service gone' } else { Bad 'uninstall' "exit $($p.ExitCode) service=$((Get-Service netpaw-svc -ErrorAction SilentlyContinue).Status)" }
