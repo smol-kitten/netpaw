@@ -139,6 +139,20 @@ public class PolicyTiersTests
     }
 
     [Fact]
+    public void Each_request_keeps_the_source_of_its_own_overrides()
+    {
+        // Review of #170: requests run in parallel, so via= must come with the overrides, not from the last Resolve.
+        var src = new FakeSource(new Dictionary<PolicyIntent, Tier> { [PolicyIntent.Dhcp] = Tier.Admin }, valid: true);
+        var t = Make(src, out _);
+        var fromPolicy = t.Resolve();
+        src.Valid = false;
+        var fromCache = t.Resolve();                                         // a second request reads the cache meanwhile
+        Assert.Equal("policy", t.Decide(PolicyIntent.Dhcp, Tier.Admin, fromPolicy).Via);
+        Assert.Equal("cache", t.Decide(PolicyIntent.Dhcp, Tier.Admin, fromCache).Via);
+        Assert.Equal("policy", t.Decide(PolicyIntent.Dhcp, Tier.Admin, new Dictionary<PolicyIntent, Tier> { [PolicyIntent.Dhcp] = Tier.Admin }).Via);
+    }
+
+    [Fact]
     public void First_run_with_an_unreadable_policy_uses_defaults()
     {
         var t = Make(new FakeSource(new Dictionary<PolicyIntent, Tier>(), valid: false), out var audit);

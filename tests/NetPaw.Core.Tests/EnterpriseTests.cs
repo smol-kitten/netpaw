@@ -111,15 +111,16 @@ public class PolicyEnforcementTests
         Assert.DoesNotContain("managed", userFile); // JsonIgnore on Managed/Source
     }
 
-    /// <summary>t-a959f7: every machine-policy value the service reads can be set from the GPO template and the
-    /// Intune script, and every ADMX policy has its ADML text. A new key added to <see cref="Policy.Keys"/> alone fails here.</summary>
+    /// <summary>t-a959f7: every <see cref="Policy.Keys"/> value can be set from the GPO template and the Intune script,
+    /// and every ADMX policy has its ADML text. A new key added to Policy.Keys alone fails here. The Tier.* values are
+    /// not checked here: the ADMX exposes 12 of them (docs/policy.md).</summary>
     [Fact]
     public void Every_policy_key_is_in_the_admx_the_adml_and_the_intune_script()
     {
         string? root = null;
         for (var d = new DirectoryInfo(AppContext.BaseDirectory); d is not null; d = d.Parent)
             if (File.Exists(Path.Combine(d.FullName, "deploy", "gpo", "NetPaw.admx"))) { root = d.FullName; break; }
-        if (root is null) return; // not in the repo tree (packaged test run)
+        Assert.True(root is not null, $"deploy/gpo/NetPaw.admx not found above {AppContext.BaseDirectory}");
         var admx = File.ReadAllText(Path.Combine(root, "deploy", "gpo", "NetPaw.admx"));
         var adml = File.ReadAllText(Path.Combine(root, "deploy", "gpo", "en-US", "NetPaw.adml"));
         var intune = File.ReadAllText(Path.Combine(root, "deploy", "intune", "Set-NetPawPolicy.ps1"));

@@ -32,8 +32,10 @@ everyone; tiers decide **who**. A call must satisfy both.
 ## Overriding with policy
 
 Set per-intent overrides under `HKLM\Software\Policies\NetPaw`, one string value per intent named
-`Tier.<Intent>` = `StandardUser` | `NetworkConfigOperators` | `Admin` (GPO/Intune via the ADMX in
-`deploy/gpo/`). An override may **tighten or loosen** an intent, within a hard floor:
+`Tier.<Intent>` = `StandardUser` | `NetworkConfigOperators` | `Admin`. The service reads `Tier.<Intent>` for
+every intent. The ADMX in `deploy/gpo/` has a setting for 12 of them. `Tier.Status`, `Tier.Capture`,
+`Tier.RevertLastApply` and `Tier.ConfirmApply` are not in the ADMX yet: set them as registry string values.
+An override may **tighten or loosen** an intent, within a hard floor:
 
 - **VirtualUnlock floor = NetworkConfigOperators.** A policy may raise it to Admin but never lower it below NCO.
   (A managed, admin-defined profile may always target a virtual adapter it lists, independent of this.)
@@ -60,7 +62,8 @@ Every decision writes one audit line to the service log: caller user + tier, int
 the required tier came from: `via=policy` (the live machine policy), `via=cache` (the last-known-good copy, because
 the policy is unreadable or invalid now), `via=default` (no override for this intent), or `via=floor(... asked X)`
 (an override below the intent's floor, raised to the floor). The first request that sees a new or changed policy
-logs it once: `policy loaded: {...}` or `policy changed: {old} -> {new}`.
+logs it once: `policy loaded: {...}` or `policy changed: {old} -> {new}`. No policy (no `Tier.*` value) logs
+nothing, and the first policy with a value after that logs `policy loaded`.
 The apply line names the adapter by alias and interface index (0.17, G5), the id is in the request and the
 journal, never on a command line:
 
