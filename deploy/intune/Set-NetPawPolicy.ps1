@@ -22,10 +22,11 @@ $policy = @{
     AllowUpdateCheck     = 0   # managed fleets update through Intune, not a toast
     AllowIntentWatch     = 1
     AllowCatWingetUpdate = 1   # 0 = the service refuses 'Update from CatWinget'; 'Tier.InstallUpdate' = 'Admin' (default) or 'NetworkConfigOperators'
+    # CommitConfirmMinSeconds = 60   # 5..600: the service reverts an apply/DHCP/reach/revert the user does not keep within N s; unset = off
 }
 $key = 'HKLM:\SOFTWARE\Policies\NetPaw'
 New-Item -Path $key -Force | Out-Null
-foreach ($name in 'WorkAdapter','PanelHotkey','ConfirmBeforeApply','RepoUrls','AllowUserProfiles','AllowUserRepos','AllowReach','AllowTempAddresses','AllowDhcp','AllowUnsignedRepos','AllowTelemetry','AllowAutoSwitch','AllowScan','AllowCapture','AllowUpdateCheck','AllowIntentWatch','AllowCatWingetUpdate','Tier.InstallUpdate') {
+foreach ($name in 'WorkAdapter','PanelHotkey','ConfirmBeforeApply','RepoUrls','AllowUserProfiles','AllowUserRepos','AllowReach','AllowTempAddresses','AllowDhcp','AllowUnsignedRepos','AllowTelemetry','AllowAutoSwitch','AllowScan','AllowCapture','AllowUpdateCheck','AllowIntentWatch','AllowCatWingetUpdate','CommitConfirmMinSeconds','Tier.InstallUpdate') {
     if ($policy.ContainsKey($name)) {
         $v = $policy[$name]
         $type = if ($v -is [array]) { 'MultiString' } elseif ($v -is [int]) { 'DWord' } else { 'String' }

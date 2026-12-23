@@ -79,6 +79,10 @@
       <parentCategory ref="NetPaw" /><supportedOn ref="windows:SUPPORTED_Windows_10_0" />
       <enabledValue><decimal value="1" /></enabledValue><disabledValue><decimal value="0" /></disabledValue>
     </policy>
+    <policy name="CommitConfirmMinSeconds" class="Machine" displayName="$(string.CommitConfirmMinSeconds)" explainText="$(string.CommitConfirmMinSeconds_Help)" presentation="$(presentation.CommitConfirmMinSeconds)" key="SOFTWARE\Policies\NetPaw">
+      <parentCategory ref="NetPaw" /><supportedOn ref="windows:SUPPORTED_Windows_10_0" />
+      <elements><decimal id="CommitConfirmMinSeconds" valueName="CommitConfirmMinSeconds" minValue="5" maxValue="600" required="true" /></elements>
+    </policy>
     <policy name="Tier_ApplyProfile" class="Machine" displayName="$(string.Tier_ApplyProfile)" explainText="$(string.Tier_ApplyProfile_Help)" presentation="$(presentation.Tier_ApplyProfile)" key="SOFTWARE\Policies\NetPaw">
       <parentCategory ref="NetPaw" /><supportedOn ref="windows:SUPPORTED_Windows_10_0" />
       <elements>
