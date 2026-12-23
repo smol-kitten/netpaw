@@ -110,4 +110,35 @@ public class PolicyEnforcementTests
         Assert.DoesNotContain("HQ", userFile);
         Assert.DoesNotContain("managed", userFile); // JsonIgnore on Managed/Source
     }
+
+    /// <summary>t-a959f7: every <see cref="Policy.Keys"/> value can be set from the GPO template and the Intune script,
+    /// and every ADMX policy has its ADML text. A new key added to Policy.Keys alone fails here. The Tier.* values are
+    /// not checked here: the ADMX exposes 12 of them (docs/policy.md).</summary>
+    [Fact]
+    public void Every_policy_key_is_in_the_admx_the_adml_and_the_intune_script()
+    {
+        string? root = null;
+        for (var d = new DirectoryInfo(AppContext.BaseDirectory); d is not null; d = d.Parent)
+            if (File.Exists(Path.Combine(d.FullName, "deploy", "gpo", "NetPaw.admx"))) { root = d.FullName; break; }
+        Assert.True(root is not null, $"deploy/gpo/NetPaw.admx not found above {AppContext.BaseDirectory}");
+        var admx = File.ReadAllText(Path.Combine(root, "deploy", "gpo", "NetPaw.admx"));
+        var adml = File.ReadAllText(Path.Combine(root, "deploy", "gpo", "en-US", "NetPaw.adml"));
+        var intune = File.ReadAllText(Path.Combine(root, "deploy", "intune", "Set-NetPawPolicy.ps1"));
+        foreach (var key in Policy.Keys)
+        {
+            Assert.True(admx.Contains($"valueName=\"{key}\""), $"{key} is not in NetPaw.admx");
+            Assert.True(intune.Contains($"'{key}'"), $"{key} is not in the name list of Set-NetPawPolicy.ps1");
+        }
+        var policies = System.Text.RegularExpressions.Regex.Matches(admx, "<policy ([^>]*)>");
+        Assert.True(policies.Count >= Policy.Keys.Length, $"only {policies.Count} policies found in NetPaw.admx");
+        foreach (System.Text.RegularExpressions.Match m in policies)
+        {
+            var attrs = m.Groups[1].Value;
+            var name = System.Text.RegularExpressions.Regex.Match(attrs, "name=\"([^\"]+)\"").Groups[1].Value;
+            Assert.True(adml.Contains($"<string id=\"{name}\">"), $"{name} has no display string in NetPaw.adml");
+            Assert.True(adml.Contains($"<string id=\"{name}_Help\">"), $"{name} has no help text in NetPaw.adml");
+            var pres = System.Text.RegularExpressions.Regex.Match(attrs, "presentation=\"\\$\\(presentation\\.([^)]+)\\)\"");
+            if (pres.Success) Assert.True(adml.Contains($"<presentation id=\"{pres.Groups[1].Value}\">"), $"{name} has no presentation in NetPaw.adml");
+        }
+    }
 }

@@ -85,17 +85,24 @@ public sealed class PktmonCapture
     public sealed record Options(bool Shared = false, string? WorkDir = null);
 
     /// <summary>Why pktmon must not be touched right now, or null. <paramref name="status"/> is <c>pktmon status</c>,
-    /// <paramref name="filters"/> is <c>pktmon filter list</c>. Running capture or any filter not named NetPaw* = busy.</summary>
-    public static string? BusyReason(string status, string filters)
+    /// <paramref name="filters"/> is <c>pktmon filter list</c> and <paramref name="filtersExit"/> its exit code.
+    /// Fails closed: "no filters" is accepted only with exit code 0 and either empty output, the known English line
+    /// "No filters…", or a filter table (rows below a dashed separator line) in which every row names NetPaw. Anything
+    /// else (a non-zero exit, an error text, a changed format, a localized message) is busy, because in Shared mode a
+    /// wrong "no filters" ends with <c>pktmon filter remove</c>, which also removes an admin's filters. A localized
+    /// Windows therefore reads busy until the VM measurement (t-a29cca, tools/harness/vm-verify.ps1) gives a
+    /// language-neutral marker. The status check also still reads the English "not running".</summary>
+    public static string? BusyReason(string status, string filters, int filtersExit)
     {
         if (!status.Contains("not running", StringComparison.OrdinalIgnoreCase)) return "pktmon is busy: a capture is running (" + (status.Trim().Split('\n').FirstOrDefault()?.Trim() ?? "?") + ")";
-        if (filters.Contains("no filters", StringComparison.OrdinalIgnoreCase)) return null;
-        foreach (var raw in filters.Split('\n'))
-        {
-            var t = raw.Trim();
-            if (t.Length == 0 || t[0] == '#' || t.All(c => c == '-' || c == ' ')) continue;
+        if (filtersExit != 0) return $"pktmon is busy: 'pktmon filter list' failed (exit {filtersExit}): " + (filters.Trim().Split('\n').FirstOrDefault()?.Trim() ?? "");
+        var lines = filters.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+        if (lines.Count == 0) return null;                                                            // empty output: no filters
+        if (lines.Count == 1 && lines[0].StartsWith("No filters", StringComparison.OrdinalIgnoreCase)) return null;   // the known English message
+        var sep = lines.FindIndex(t => t.Contains('-') && t.All(c => c == '-' || c == ' '));
+        if (sep < 0) return "pktmon is busy: 'pktmon filter list' output is not understood (" + lines[0] + ")";
+        foreach (var t in lines.Skip(sep + 1))
             if (!t.Contains("NetPaw", StringComparison.OrdinalIgnoreCase)) return "pktmon is busy: filters not set by NetPaw are present (" + t + ")";
-        }
         return null;
     }
 
@@ -136,8 +143,8 @@ public sealed class PktmonCapture
             {
                 // Look before touching: another capture or foreign filters belong to someone else (an admin, a tool).
                 var (_, st) = await Pktmon("status", ct: ct).ConfigureAwait(false);
-                var (_, fl) = await Pktmon("filter list", ct: ct).ConfigureAwait(false);
-                if (BusyReason(st, fl) is { } busy) { log?.Invoke("listen refused: " + busy); return ([], busy); }
+                var (flExit, fl) = await Pktmon("filter list", ct: ct).ConfigureAwait(false);
+                if (BusyReason(st, fl, flExit) is { } busy) { log?.Invoke("listen refused: " + busy); return ([], busy); }
             }
             else { await Pktmon("stop", ct: ct).ConfigureAwait(false); await Pktmon("filter remove", ct: ct).ConfigureAwait(false); }
             // LLDP by ethertype (catches unicast-addressed LLDP too); CDP is LLC/SNAP, so by its multicast MAC.

@@ -105,6 +105,53 @@ public class PolicyTiersTests
         Assert.Contains(audit, l => l.Contains("last-known-good"));
     }
 
+    // ---- G9: policy source in the audit line, a change logged once ----
+    [Fact]
+    public void The_audit_line_names_policy_cache_default_or_floor()
+    {
+        var src = new FakeSource(new Dictionary<PolicyIntent, Tier> { [PolicyIntent.Dhcp] = Tier.Admin, [PolicyIntent.VirtualUnlock] = Tier.StandardUser }, valid: true);
+        var t = Make(src, out var audit);
+        var ov = t.Resolve();
+        Assert.Equal("policy", t.Decide(PolicyIntent.Dhcp, Tier.Admin, ov).Via);
+        Assert.Equal("default", t.Decide(PolicyIntent.Renew, Tier.Admin, ov).Via);
+        Assert.Equal("floor(policy asked StandardUser)", t.Decide(PolicyIntent.VirtualUnlock, Tier.Admin, ov).Via);
+        Assert.Contains(audit, l => l.Contains("intent=Dhcp") && l.Contains("via=policy"));
+        src.Valid = false;                                                   // unreadable now: last-known-good
+        ov = t.Resolve();
+        Assert.Equal("cache", t.Decide(PolicyIntent.Dhcp, Tier.Admin, ov).Via);
+        Assert.Contains(audit, l => l.Contains("intent=Dhcp") && l.Contains("via=cache"));
+    }
+
+    [Fact]
+    public void A_policy_change_is_logged_once_and_no_policy_logs_nothing()
+    {
+        var src = new FakeSource(new Dictionary<PolicyIntent, Tier>(), valid: true);
+        var t = Make(src, out var audit);
+        t.Resolve(); t.Resolve();
+        Assert.DoesNotContain(audit, l => l.StartsWith("policy "));          // no policy configured: quiet
+        src.Overrides = new Dictionary<PolicyIntent, Tier> { [PolicyIntent.Dhcp] = Tier.Admin };
+        t.Resolve(); t.Resolve();
+        Assert.Single(audit, l => l.StartsWith("policy loaded: ") && l.Contains("\"Dhcp\":\"Admin\""));
+        src.Overrides = new Dictionary<PolicyIntent, Tier> { [PolicyIntent.Dhcp] = Tier.NetworkConfigOperators };
+        t.Resolve(); t.Resolve();
+        var changed = Assert.Single(audit, l => l.StartsWith("policy changed: "));
+        Assert.Contains("Admin", changed); Assert.Contains("NetworkConfigOperators", changed);
+    }
+
+    [Fact]
+    public void Each_request_keeps_the_source_of_its_own_overrides()
+    {
+        // Review of #170: requests run in parallel, so via= must come with the overrides, not from the last Resolve.
+        var src = new FakeSource(new Dictionary<PolicyIntent, Tier> { [PolicyIntent.Dhcp] = Tier.Admin }, valid: true);
+        var t = Make(src, out _);
+        var fromPolicy = t.Resolve();
+        src.Valid = false;
+        var fromCache = t.Resolve();                                         // a second request reads the cache meanwhile
+        Assert.Equal("policy", t.Decide(PolicyIntent.Dhcp, Tier.Admin, fromPolicy).Via);
+        Assert.Equal("cache", t.Decide(PolicyIntent.Dhcp, Tier.Admin, fromCache).Via);
+        Assert.Equal("policy", t.Decide(PolicyIntent.Dhcp, Tier.Admin, new Dictionary<PolicyIntent, Tier> { [PolicyIntent.Dhcp] = Tier.Admin }).Via);
+    }
+
     [Fact]
     public void First_run_with_an_unreadable_policy_uses_defaults()
     {

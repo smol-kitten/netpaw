@@ -122,6 +122,20 @@ public class ServiceProtocolTests
     }
 
     [Fact]
+    public void An_unreadable_id_or_mac_travels_as_null_not_empty()
+    {
+        // t-65b3ec (18b): "" must not reach the service as an identity; two empty ids would match each other.
+        foreach (var blank in new[] { "", " " })
+        {
+            var a = Fx.Adapter("Ethernet 2") with { Id = blank, Mac = blank };
+            foreach (var r in new[] { ServiceChange.Dhcp(a), ServiceChange.Profile(Fx.Static("lab"), a), ServiceChange.Prefer(a) })
+            {
+                Assert.Equal("Ethernet 2", r.Adapter); Assert.Null(r.AdapterId); Assert.Null(r.AdapterMac);
+            }
+        }
+    }
+
+    [Fact]
     public void Confirm_requests_name_the_adapter_the_same_way_and_a_window_is_attached_only_when_asked()
     {
         var a = Fx.Adapter("Ethernet 2");

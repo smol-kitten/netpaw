@@ -47,7 +47,7 @@ the cleanup lands. then run the security-model items against it in plan order (G
 4. Dependabot cooldown (`cooldown: default-days: 7`) in `.github/dependabot.yml`. Check: secscan −2.
 5. `UpdateChecker.cs:100` Path.Combine: validate `dir` with `Path.GetFullPath` under the cache root.
    Test: a `..` component is refused.
-6. fleet-actions pin by SHA: route to fleet-actions (fleet policy, G14). record the answer in SECURITY.md.
+6. fleet-actions pin by SHA: route to fleet-actions (fleet policy, G14). record the answer in SECURITY.md. **Done 2026-12-22:** exact immutable tags by fleet policy, alerts dismissed, recorded in SECURITY.md.
 7. Split `NetPaw.Cli/Program.cs` into `Commands/*.cs` with a testable `Run(string[] argv, IO io)`;
    add `NetPaw.Cli` to the test project. Test: `service status` output parsed from a fake pipe answer.
 8. Extract tray logic that has no WinForms dependency (`DetectMode`, menu model, `RefreshState` text)

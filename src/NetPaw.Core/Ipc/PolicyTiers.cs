@@ -104,9 +104,19 @@ public sealed class PolicyTiers
         var (overrides, valid, reason) = _source.Read();
         if (valid)
         {
+            // G9 (t-e38207): a policy change is logged once, at the first request that sees it.
+            // No policy ("{}") counts as nothing loaded, so the first non-empty policy reads "loaded", not "changed".
+            // Under a lock: two requests that see one change log it once.
+            var json = Names(overrides);
+            lock (_resolveLock)
+            {
+                var prev = _lastResolved ?? "{}";
+                if (json != prev) _audit(prev == "{}" ? $"policy loaded: {json}" : $"policy changed: {prev} -> {json}");
+                _lastResolved = json;
+            }
             WriteCache(overrides);
             _lastReason = null;
-            return overrides;
+            return new SourcedOverrides(overrides, "policy");
         }
         // The reason is logged once per change, not once per request (review of #98).
         if (reason != _lastReason) { _audit("policy invalid: " + (reason ?? "unreadable")); _lastReason = reason; }
@@ -114,10 +124,10 @@ public sealed class PolicyTiers
         if (cached is not null)
         {
             _audit("policy unreadable or invalid; using the last-known-good cached policy");
-            return cached;
+            return new SourcedOverrides(cached, "cache");
         }
         _audit("policy unreadable or invalid and no cache; using the default tier table");
-        return EmptyOverrides;
+        return EmptyOverrides;   // no overrides: every decision reads "default"
     }
 
     /// <summary>The effective minimum tier for an intent under these overrides: the override clamped to the floor,
@@ -134,7 +144,10 @@ public sealed class PolicyTiers
     {
         var required = Required(intent, overrides);
         var allowed = caller >= required;
-        var via = overrides.ContainsKey(intent) ? "policy" : "default";
+        // G9: where the tier came from. "policy" = the live machine policy, "cache" = the last-known-good copy (the
+        // policy is unreadable or invalid now), "floor" = an override below the intent's floor, raised to it.
+        var from = (overrides as SourcedOverrides)?.From ?? "policy";   // carried with the overrides, not shared state: requests run in parallel
+        var via = !overrides.TryGetValue(intent, out var asked) ? "default" : asked < FloorFor(intent) ? $"floor({from} asked {asked})" : from;
         _audit($"tier decision: user={who ?? "?"} tier={caller} intent={intent} required={required} via={via} -> {(allowed ? "allow" : "DENY")}");
         return new PolicyDecision(intent, required, caller, allowed, via);
     }
@@ -160,6 +173,18 @@ public sealed class PolicyTiers
     static readonly IReadOnlyDictionary<PolicyIntent, Tier> EmptyOverrides = new Dictionary<PolicyIntent, Tier>();
     string? _lastWritten;   // the JSON last persisted, so the cache is rewritten only when the policy changes
     string? _lastReason;    // the last invalid-policy reason logged, so it is logged once per change
+    string? _lastResolved;  // the last valid policy seen (names JSON), so a change is logged once
+    readonly object _resolveLock = new();
+
+    /// <summary>The overrides Resolve returned, with their source ("policy" or "cache") for the audit line's via=.</summary>
+    sealed class SourcedOverrides(IReadOnlyDictionary<PolicyIntent, Tier> d, string from)
+        : System.Collections.ObjectModel.ReadOnlyDictionary<PolicyIntent, Tier>(d.ToDictionary(kv => kv.Key, kv => kv.Value))
+    {
+        public string From { get; } = from;
+    }
+
+    static string Names(IReadOnlyDictionary<PolicyIntent, Tier> overrides) =>
+        JsonSerializer.Serialize(overrides.OrderBy(kv => kv.Key.ToString(), StringComparer.Ordinal).ToDictionary(kv => kv.Key.ToString(), kv => kv.Value.ToString()));
 
     void WriteCache(IReadOnlyDictionary<PolicyIntent, Tier> overrides)
     {

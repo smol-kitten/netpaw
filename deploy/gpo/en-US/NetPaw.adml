@@ -38,6 +38,8 @@
       <string id="AllowIntentWatch_Help">Disabled: NetPaw never reads the local TCP table to spot programs waiting on an unreachable address, and never recommends a profile for it. The watcher sends nothing; it only reads the table on this machine.</string>
       <string id="AllowCatWingetUpdate">Allow "Update from CatWinget" (the NetPaw service installs a verified update)</string>
       <string id="AllowCatWingetUpdate_Help">Disabled: the NetPaw service refuses every InstallUpdate request, the tray button and the CLI command say so, and nothing is downloaded. Enabled or not configured: an administrator (or the tier set by "Minimum tier to install an update") can have the service resolve the newest NetPaw from https://winget.goes.moe, verify the manifest's SHA-256 and the Authenticode signature against the root built into NetPaw, and install it with msiexec. The service never accepts a URL or a file from the caller.</string>
+      <string id="CommitConfirmMinSeconds">Minimum commit-confirm window (the service reverts a change the user does not keep)</string>
+      <string id="CommitConfirmMinSeconds_Help">Enabled: every profile apply, DHCP switch, reach and revert gets a confirm window of at least this many seconds (5 to 600). A request that asks for a shorter window, or for none, gets this one. When the window ends and the user has not kept the change, or the gateway or DNS stops answering, the NetPaw service restores the state from before the change. Use this when users change the network they are connected through (for example over RDP). Disabled or not configured: no minimum; a user can still ask for a window in the tray settings or with "netpaw-cli --confirm N".</string>
       <string id="AllowUpdateCheck_Help">Disabled: NetPaw never contacts api.github.com to look for a newer release. Managed fleets that ship NetPaw through Intune/GPO should disable this.</string>
       <string id="TierItem_StandardUser">Standard user</string>
       <string id="TierItem_NetworkConfigOperators">Network Configuration Operators</string>
@@ -71,6 +73,7 @@
       <presentation id="WorkAdapter"><textBox refId="WorkAdapter"><label>Adapter name:</label></textBox></presentation>
       <presentation id="PanelHotkey"><textBox refId="PanelHotkey"><label>Hotkey:</label></textBox></presentation>
       <presentation id="RepoUrls"><multiTextBox refId="RepoUrls">Repository index URLs (one per line):</multiTextBox></presentation>
+      <presentation id="CommitConfirmMinSeconds"><decimalTextBox refId="CommitConfirmMinSeconds" defaultValue="60" spinStep="5">Seconds (5-600):</decimalTextBox></presentation>
       <presentation id="Tier_ApplyProfile"><dropdownList refId="Tier_ApplyProfile">Minimum tier:</dropdownList></presentation>
       <presentation id="Tier_Dhcp"><dropdownList refId="Tier_Dhcp">Minimum tier:</dropdownList></presentation>
       <presentation id="Tier_Reach"><dropdownList refId="Tier_Reach">Minimum tier:</dropdownList></presentation>

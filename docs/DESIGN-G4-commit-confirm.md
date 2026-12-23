@@ -150,6 +150,3 @@ Still open:
   template (tracked separately).
 - **Exit criterion** (PLAN-v1.0 M3, "a simulated connectivity loss reverts within the timer on the VM"):
   not met until 20b runs.
-- **ADMX / Intune sample** for `CommitConfirmMinSeconds`: not in `deploy/gpo/` yet. Until then the
-  value is set as a registry DWORD.
-

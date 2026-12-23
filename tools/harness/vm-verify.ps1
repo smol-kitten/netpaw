@@ -66,7 +66,7 @@ $imp = & $cli import C:\harness\profile.json 2>&1; R 'import' (($imp -join ' ') 
 $ap = & $cli apply harness-static -a $TestNic 2>&1; $rc = $LASTEXITCODE
 Start-Sleep 3
 $now = Get-NetIPAddress -InterfaceAlias $TestNic -AddressFamily IPv4 | Select-Object -First 1 -ExpandProperty IPAddress
-if ($rc -eq 0 -and $now -eq '10.99.0.42') { R 'apply' "rc=0 test NIC now $now" } else { Bad 'apply' "rc=$rc test NIC $now: $($ap -join ' ')" }
+if ($rc -eq 0 -and $now -eq '10.99.0.42') { R 'apply' "rc=0 test NIC now $now" } else { Bad 'apply' "rc=$rc test NIC ${now}: $($ap -join ' ')" }
 $gw = (Get-NetRoute -InterfaceAlias $TestNic -DestinationPrefix 0.0.0.0/0 -ErrorAction SilentlyContinue).NextHop
 R 'apply-gateway' "$gw"
 $ping = Test-Connection 10.99.0.1 -Count 1 -Quiet -ErrorAction SilentlyContinue
@@ -77,26 +77,26 @@ $rv = & $cli revert 2>&1; $rc = $LASTEXITCODE
 Start-Sleep 5
 $dh = (Get-NetIPInterface -InterfaceAlias $TestNic -AddressFamily IPv4).Dhcp
 $after = Get-NetIPAddress -InterfaceAlias $TestNic -AddressFamily IPv4 | Select-Object -First 1 -ExpandProperty IPAddress
-if ($rc -eq 0 -and $dh -eq 'Enabled' -and $after -ne '10.99.0.42') { R 'revert' "rc=0 dhcp=$dh test NIC now $after" } else { Bad 'revert' "rc=$rc dhcp=$dh ip=$after: $($rv -join ' ')" }
+if ($rc -eq 0 -and $dh -eq 'Enabled' -and $after -ne '10.99.0.42') { R 'revert' "rc=0 dhcp=$dh test NIC now $after" } else { Bad 'revert' "rc=$rc dhcp=$dh ip=${after}: $($rv -join ' ')" }
 # --- G5 (18b): identity. Apply by GUID; a renamed test NIC: the old alias is refused, the id-bound profile still lands; netsh name=<digits> ---
 $testGuid = (Get-NetAdapter -Name $TestNic).InterfaceGuid
 $ap = & $cli apply harness-static -a $testGuid 2>&1; $rc = $LASTEXITCODE
 Start-Sleep 3
 $now = Get-NetIPAddress -InterfaceAlias $TestNic -AddressFamily IPv4 | Select-Object -First 1 -ExpandProperty IPAddress
-if ($rc -eq 0 -and $now -eq '10.99.0.42') { R 'apply-by-guid' "rc=0 $testGuid -> $now" } else { Bad 'apply-by-guid' "rc=$rc ip=$now: $($ap -join ' ')" }
+if ($rc -eq 0 -and $now -eq '10.99.0.42') { R 'apply-by-guid' "rc=0 $testGuid -> $now" } else { Bad 'apply-by-guid' "rc=$rc ip=${now}: $($ap -join ' ')" }
 & $cli revert 2>&1 | Out-Null; Start-Sleep 3
 $renamed = "$TestNic g5"
 Rename-NetAdapter -Name $TestNic -NewName $renamed -ErrorAction SilentlyContinue
 if ((Get-NetAdapter -Name $renamed -ErrorAction SilentlyContinue)) {
     $ap = & $cli apply harness-static -a $TestNic 2>&1; $rc = $LASTEXITCODE          # old alias: nothing by that name any more
-    if ($rc -ne 0 -and ($ap -join ' ') -match 'not found') { R 'apply-old-alias-refused' "rc=$rc" } else { Bad 'apply-old-alias-refused' "rc=$rc: $($ap -join ' ')" }
+    if ($rc -ne 0 -and ($ap -join ' ') -match 'not found') { R 'apply-old-alias-refused' "rc=$rc" } else { Bad 'apply-old-alias-refused' "rc=${rc}: $($ap -join ' ')" }
     $prof = @(@{ Name = 'harness-byid'; Dhcp = $false; AdapterId = $testGuid; AdapterMac = $testMac; Addresses = @(@{ Address = '10.99.0.43'; PrefixLength = 24 }); Gateway = '10.99.0.1'; Dns = @('10.99.0.1') })
     $prof | ConvertTo-Json -Depth 5 | Set-Content C:\harness\profile-byid.json -Encoding UTF8
     & $cli import C:\harness\profile-byid.json 2>&1 | Out-Null
     $ap = & $cli apply harness-byid 2>&1; $rc = $LASTEXITCODE                        # no -a: the profile's id finds the renamed NIC
     Start-Sleep 3
     $now = Get-NetIPAddress -InterfaceAlias $renamed -AddressFamily IPv4 | Select-Object -First 1 -ExpandProperty IPAddress
-    if ($rc -eq 0 -and $now -eq '10.99.0.43') { R 'apply-renamed-by-id' "rc=0 '$renamed' now $now" } else { Bad 'apply-renamed-by-id' "rc=$rc ip=$now: $($ap -join ' ')" }
+    if ($rc -eq 0 -and $now -eq '10.99.0.43') { R 'apply-renamed-by-id' "rc=0 '$renamed' now $now" } else { Bad 'apply-renamed-by-id' "rc=$rc ip=${now}: $($ap -join ' ')" }
     & $cli revert 2>&1 | Out-Null; Start-Sleep 3
     # Does netsh read name=<digits> as an index or as an alias? Alias "1" on the test NIC vs the loopback's index 1; read-only.
     $loopIdx = (Get-NetAdapter -IncludeHidden | Where-Object { $_.InterfaceDescription -like '*Loopback*' } | Select-Object -First 1).ifIndex
@@ -147,6 +147,21 @@ if (Get-Service netpaw-svc -ErrorAction SilentlyContinue) {
   sc.exe start netpaw-svc | Out-Null; Start-Sleep 3
   if ((Get-Service netpaw-svc).Status -eq 'Running' -and ($(& $cli service status 2>&1; $LASTEXITCODE) -eq 0)) { R 'root-nosystem-restored' 'service running with the MSI ACL again' } else { Bad 'root-nosystem-restored' "status=$((Get-Service netpaw-svc).Status)" }
 }
+# --- t-a29cca (a): measurement only, never a failure. PktmonCapture.BusyReason still reads the English "not running";
+# record what a language-neutral marker could be: the exit codes of `pktmon status` / `pktmon filter list`, idle and
+# while a capture runs, and whether the ETW session list names PktMon. Run once on an en-US and once on a de-DE clone.
+$pk = "$env:SystemRoot\System32\pktmon.exe"
+if (Test-Path $pk) {
+  $flat = { param($x) (($x | Out-String) -replace '\s+', ' ').Trim() }
+  $etwOf = { (logman query -ets 2>&1 | Select-String -SimpleMatch 'PktMon' | Select-Object -First 1 | Out-String).Trim() }
+  $s0 = & $pk status 2>&1; $c0 = $LASTEXITCODE; $f0 = & $pk filter list 2>&1; $fc0 = $LASTEXITCODE; $e0 = & $etwOf
+  & $pk filter add NetPawProbe -d 0x88CC 2>&1 | Out-Null
+  & $pk start --capture -f "$env:TEMP\np-probe.etl" 2>&1 | Out-Null
+  $s1 = & $pk status 2>&1; $c1 = $LASTEXITCODE; $f1 = & $pk filter list 2>&1; $fc1 = $LASTEXITCODE; $e1 = & $etwOf
+  & $pk stop 2>&1 | Out-Null; & $pk filter remove 2>&1 | Out-Null; Remove-Item "$env:TEMP\np-probe.etl" -ErrorAction SilentlyContinue
+  R 'pktmon-idle' "ui=$((Get-UICulture).Name) status-rc=$c0 filter-rc=$fc0 etw='$e0' status='$(& $flat $s0)' filters='$(& $flat $f0)'"
+  R 'pktmon-running' "status-rc=$c1 filter-rc=$fc1 etw='$e1' status='$(& $flat $s1)' filters='$(& $flat $f1)'"
+} else { R 'pktmon-idle' 'pktmon.exe not found' }
 if ($Msi) {
   $p = Start-Process msiexec.exe -ArgumentList "/x `"$Msi`" /qn" -Wait -PassThru
   if ($p.ExitCode -eq 0 -and -not (Get-Service netpaw-svc -ErrorAction SilentlyContinue)) { R 'uninstall' 'msiexec exit 0, service gone' } else { Bad 'uninstall' "exit $($p.ExitCode) service=$((Get-Service netpaw-svc -ErrorAction SilentlyContinue).Status)" }
