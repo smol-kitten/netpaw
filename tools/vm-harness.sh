@@ -5,6 +5,8 @@
 #   tools/vm-harness.sh                 check mode: gates + stale-clone report, changes nothing (default)
 #   tools/vm-harness.sh --sweep         gates + destroy stale clones (run file gone or older than 2 h), no new clone
 #   tools/vm-harness.sh --run [--build <dir>] [--msi <file>] [--keep]
+#   tools/vm-harness.sh --run --upgrade-from <old.msi> --msi <rc.msi> [--keep]
+#                                       upgrade path on one clone, harness/vm-upgrade.ps1: old → rc → rollback to old
 #                                       full cycle: gates → sweep → clone → start → ssh → verify → stop+destroy
 #   tools/vm-harness.sh --gates         gates only, exit 0/3
 #   tools/vm-harness.sh --selftest      destroy-guard + judge self-test, no API/ssh (template/peer/out-of-range VMIDs must
@@ -25,14 +27,20 @@ RUNDIR=${RUNDIR:-/run/netpaw-harness}; VAULT=/home/claude/.claude-memory/vault.p
 LOAD_MAX=20; THINPOOL_MAX=85; SSH_WAIT_MIN=15
 RESDIR=${RESDIR:-/var/lib/netpaw-harness}
 here=$(cd "$(dirname "$0")" && pwd); VERIFY="$here/harness/vm-verify.ps1"
-mode=check; build=; msi=; keep=0; resfile=
+mode=check; build=; msi=; oldmsi=; keep=0; resfile=
 # Keys vm-verify.ps1 prints on every full run. A key that is missing means a check did not run: the run fails.
 REQUIRED=(guard host bitlocker install version service root-owner service-privs pipe pipe-dacl pipe-network-deny import
   apply apply-gateway peer-reach mgmt-untouched revert apply-by-guid pktmon-idle summary)
+# Keys vm-upgrade.ps1 prints on a full old → upgrade → rollback path (labels = phase names).
+REQUIRED_UPGRADE=(old-install old-service old-version old-import old-listed old-fixture
+  upgrade-install upgrade-service upgrade-version upgrade-user upgrade-managed upgrade-settings upgrade-listed
+  rollback-uninstall rollback-kept rollback-install rollback-service rollback-version rollback-user rollback-managed
+  rollback-settings rollback-listed summary)
+JKEYS=("${REQUIRED[@]}")   # the key set judge() checks; --upgrade-from switches it to REQUIRED_UPGRADE
 # judge <verify log> [extra required keys...]: prints RESULT|judge|… lines; returns 0 only when the log passes.
 judge() {
   local log=$1 k bad=0 nfail; shift
-  for k in "${REQUIRED[@]}" "$@"; do
+  for k in "${JKEYS[@]}" "$@"; do
     if ! grep -q "^RESULT|$k|" "$log"; then echo "RESULT|judge|missing $k"; bad=1; fi; done
   nfail=$(grep -c '^RESULT|[^|]*|FAIL' "$log" || true)
   (( nfail > 0 )) && { echo "RESULT|judge|$nfail FAIL line(s)"; bad=1; }
@@ -53,12 +61,23 @@ if [[ ${1:-} == --selftest ]]; then   # no API, no ssh: the destroy guard agains
     [[ $got == "$2" ]] && echo "RESULT|selftest|judge $1 $got" || { echo "RESULT|selftest|judge $1 FAILED got $got want $2"; ok=0; }; done
   if judge "$st/full.log" uninstall >/dev/null; then echo "RESULT|selftest|judge msi-extra FAILED got pass want fail"; ok=0
   else echo "RESULT|selftest|judge msi-extra fail"; fi
+  JKEYS=("${REQUIRED_UPGRADE[@]}")
+  for k in "${REQUIRED_UPGRADE[@]}"; do echo "RESULT|$k|ok"; done > "$st/up.log"
+  grep -v '^RESULT|rollback-' "$st/up.log" > "$st/up-norollback.log"
+  for c in "up pass" "up-norollback fail" "full fail"; do
+    set -- $c; if judge "$st/$1.log" >/dev/null; then got=pass; else got=fail; fi
+    [[ $got == "$2" ]] && echo "RESULT|selftest|judge $1 $got" || { echo "RESULT|selftest|judge $1 FAILED got $got want $2"; ok=0; }; done
   (( ok )) && exit 0 || exit 1
 fi
 while [[ $# -gt 0 ]]; do case $1 in
-  --run) mode=run;; --sweep) mode=sweep;; --gates) mode=gates;; --build) build=$2; shift;; --msi) msi=$2; shift;;
+  --run) mode=run;; --sweep) mode=sweep;; --gates) mode=gates;; --build) build=$2; shift;; --msi) msi=$2; shift;; --upgrade-from) oldmsi=$2; shift;;
   --keep) keep=1;; -h|--help) sed -n '2,13p' "$0"; exit 0;; *) echo "unknown flag $1" >&2; exit 2;; esac; shift; done
 say() { echo "RESULT|$*"; [[ -z $resfile ]] || echo "RESULT|$*" >> "$resfile"; }
+if [[ -n $oldmsi ]]; then   # the upgrade path needs both MSIs, as files, and no build dir
+  [[ $mode == run && -n $msi && -z $build && -f $oldmsi && -f $msi ]] \
+    || { echo "--upgrade-from needs --run, --msi <rc.msi>, both files present, and no --build" >&2; exit 2; }
+  JKEYS=("${REQUIRED_UPGRADE[@]}")
+fi
 if [[ $mode == run ]]; then   # the run id and its result file exist before the gates, so a refusal is on record too
   run=$(date -u +%Y%m%dT%H%M%S)
   { mkdir -p "$RESDIR/$run" && : > "$RESDIR/$run/result.txt"; } 2>/dev/null \
@@ -66,6 +85,7 @@ if [[ $mode == run ]]; then   # the run id and its result file exist before the 
   resfile="$RESDIR/$run/result.txt"
   say "meta|run|$run head=$(git -C "$here/.." rev-parse --short HEAD 2>/dev/null || echo unknown)"
   [[ -z $msi ]] || say "meta|msi|$(basename "$msi") sha256=$(sha256sum "$msi" | cut -d' ' -f1)"
+  [[ -z $oldmsi ]] || say "meta|old-msi|$(basename "$oldmsi") sha256=$(sha256sum "$oldmsi" | cut -d' ' -f1)"
 fi
 refuse() { say "gate|refused:$*"; exit 3; }
 rssh() { ssh -o BatchMode=yes -o ConnectTimeout=8 "$PVE_SSH" "$@"; }   # read-only host facts only
@@ -150,15 +170,28 @@ ip=; for _ in $(seq 1 $((SSH_WAIT_MIN*4))); do
 [[ -n $ip ]] || { say "boot|$vmid|FAILED no ssh after $SSH_WAIT_MIN min"; exit 1; }
 say "boot|$vmid|ssh up at $ip after $(( $(date +%s) - t1 )) s (hostname $(S hostname | tr -d '\r'))"
 S 'New-Item -ItemType Directory -Force C:\harness | Out-Null' >/dev/null
+if [[ -n $oldmsi ]]; then
+  # One clone, three phases in order; a failed phase stops the path (the later phases compare against its fixture).
+  scp -q "${SSHO[@]}" "$here/harness/vm-upgrade.ps1" "harness@$ip:C:/harness/vm-upgrade.ps1"
+  scp -q "${SSHO[@]}" "$oldmsi" "harness@$ip:C:/harness/NetPaw-old.msi"; scp -q "${SSHO[@]}" "$msi" "harness@$ip:C:/harness/NetPaw-rc.msi"
+  : > "$tmp/verify.log"; rc=0
+  for ph in "old -Msi C:\\harness\\NetPaw-old.msi" "upgrade -Msi C:\\harness\\NetPaw-rc.msi" \
+            "rollback -Msi C:\\harness\\NetPaw-rc.msi -OldMsi C:\\harness\\NetPaw-old.msi"; do
+    set +e; S "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\harness\\vm-upgrade.ps1 -Phase $ph" | tr -d '\r' \
+      | tee -a "$tmp/verify.log" | grep -E '^RESULT\|'; prc=${PIPESTATUS[0]}; set -e
+    (( prc == 0 )) || { rc=$prc; say "upgrade|phase ${ph%% *} exit $prc; later phases skipped"; break; }
+  done
+else
 scp -q "${SSHO[@]}" "$VERIFY" "harness@$ip:C:/harness/vm-verify.ps1"
 args=""
 [[ -n $msi ]] && { scp -q "${SSHO[@]}" "$msi" "harness@$ip:C:/harness/NetPaw.msi"; args="$args -Msi C:\\harness\\NetPaw.msi"; }
 [[ -n $build ]] && { scp -q -r "${SSHO[@]}" "$build" "harness@$ip:C:/harness/build"; args="$args -Build C:\\harness\\build"; }
 set +e; S "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\harness\\vm-verify.ps1 $args" | tr -d '\r' | tee "$tmp/verify.log" | grep -E '^RESULT\|'; rc=${PIPESTATUS[0]}; set -e
+fi
 grep -vE '^RESULT\|' "$tmp/verify.log" | sed 's/^/log|/' | head -40 || true
 grep -E '^RESULT\|' "$tmp/verify.log" >> "$resfile" || true
 say "verify|$vmid|exit $rc ($(grep -c '^RESULT|' "$tmp/verify.log" || true) RESULT lines) template-built=$(jqd '.data.description // ""' <<<"$tplcfg" | grep -oE 'Built [0-9-]+' || echo n/a)"
-extra=(); [[ -z $msi ]] || extra=(uninstall)
+extra=(); [[ -z $msi || -n $oldmsi ]] || extra=(uninstall)
 jrc=0; judge "$tmp/verify.log" "${extra[@]}" > "$tmp/judge.log" || jrc=1
 while IFS= read -r l; do say "${l#RESULT|}"; done < "$tmp/judge.log"
 (( jrc == 0 )) || { (( rc != 0 )) || rc=1; }
