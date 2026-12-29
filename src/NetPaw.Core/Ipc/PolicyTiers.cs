@@ -106,20 +106,21 @@ public sealed class PolicyTiers
         {
             // G9 (t-e38207): a policy change is logged once, at the first request that sees it.
             // No policy ("{}") counts as nothing loaded, so the first non-empty policy reads "loaded", not "changed".
-            // Under a lock: two requests that see one change log it once.
+            // Under a lock: two requests that see one change log it once and write the cache once (review of #170).
             var json = Names(overrides);
             lock (_resolveLock)
             {
                 var prev = _lastResolved ?? "{}";
                 if (json != prev) _audit(prev == "{}" ? $"policy loaded: {json}" : $"policy changed: {prev} -> {json}");
                 _lastResolved = json;
+                WriteCache(overrides);
+                _lastReason = null;
             }
-            WriteCache(overrides);
-            _lastReason = null;
             return new SourcedOverrides(overrides, "policy");
         }
         // The reason is logged once per change, not once per request (review of #98).
-        if (reason != _lastReason) { _audit("policy invalid: " + (reason ?? "unreadable")); _lastReason = reason; }
+        lock (_resolveLock)
+            if (reason != _lastReason) { _audit("policy invalid: " + (reason ?? "unreadable")); _lastReason = reason; }
         var cached = ReadCache();
         if (cached is not null)
         {
@@ -186,6 +187,7 @@ public sealed class PolicyTiers
     static string Names(IReadOnlyDictionary<PolicyIntent, Tier> overrides) =>
         JsonSerializer.Serialize(overrides.OrderBy(kv => kv.Key.ToString(), StringComparer.Ordinal).ToDictionary(kv => kv.Key.ToString(), kv => kv.Value.ToString()));
 
+    /// <summary>Writes the cache when it changed. Called under <see cref="_resolveLock"/>.</summary>
     void WriteCache(IReadOnlyDictionary<PolicyIntent, Tier> overrides)
     {
         // Store names, not enum integers, so a reorder of the enum can never silently re-map a cached tier.

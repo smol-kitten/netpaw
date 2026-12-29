@@ -84,10 +84,13 @@ public sealed class PktmonCapture
     /// where a user can pre-create <c>netpaw</c> as a junction and turn the delete into an arbitrary SYSTEM delete.</summary>
     public sealed record Options(bool Shared = false, string? WorkDir = null);
 
+    /// <summary>The whole-output English "no filters" messages BusyReason accepts (exact match, case ignored; review of #170).</summary>
+    static readonly HashSet<string> KnownNoFilterLines = new(StringComparer.OrdinalIgnoreCase) { "No filters.", "No filters configured.", "No filters" };
+
     /// <summary>Why pktmon must not be touched right now, or null. <paramref name="status"/> is <c>pktmon status</c>,
     /// <paramref name="filters"/> is <c>pktmon filter list</c> and <paramref name="filtersExit"/> its exit code.
-    /// Fails closed: "no filters" is accepted only with exit code 0 and either empty output, the known English line
-    /// "No filters…", or a filter table (rows below a dashed separator line) in which every row names NetPaw. Anything
+    /// Fails closed: "no filters" is accepted only with exit code 0 and either empty output, one of the known English lines
+    /// ("No filters.", "No filters configured."), or a filter table (rows below a dashed separator line) in which every row names NetPaw. Anything
     /// else (a non-zero exit, an error text, a changed format, a localized message) is busy, because in Shared mode a
     /// wrong "no filters" ends with <c>pktmon filter remove</c>, which also removes an admin's filters. A localized
     /// Windows therefore reads busy until the VM measurement (t-a29cca, tools/harness/vm-verify.ps1) gives a
@@ -98,7 +101,7 @@ public sealed class PktmonCapture
         if (filtersExit != 0) return $"pktmon is busy: 'pktmon filter list' failed (exit {filtersExit}): " + (filters.Trim().Split('\n').FirstOrDefault()?.Trim() ?? "");
         var lines = filters.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
         if (lines.Count == 0) return null;                                                            // empty output: no filters
-        if (lines.Count == 1 && lines[0].StartsWith("No filters", StringComparison.OrdinalIgnoreCase)) return null;   // the known English message
+        if (lines.Count == 1 && KnownNoFilterLines.Contains(lines[0])) return null;   // the known English message, exactly
         var sep = lines.FindIndex(t => t.Contains('-') && t.All(c => c == '-' || c == ' '));
         if (sep < 0) return "pktmon is busy: 'pktmon filter list' output is not understood (" + lines[0] + ")";
         foreach (var t in lines.Skip(sep + 1))

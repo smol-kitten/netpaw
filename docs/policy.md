@@ -33,8 +33,10 @@ everyone; tiers decide **who**. A call must satisfy both.
 
 Set per-intent overrides under `HKLM\Software\Policies\NetPaw`, one string value per intent named
 `Tier.<Intent>` = `StandardUser` | `NetworkConfigOperators` | `Admin`. The service reads `Tier.<Intent>` for
-every intent. The ADMX in `deploy/gpo/` has a setting for 12 of them. `Tier.Status`, `Tier.Capture`,
-`Tier.RevertLastApply` and `Tier.ConfirmApply` are not in the ADMX yet: set them as registry string values.
+every intent. The ADMX in `deploy/gpo/` and `deploy/intune/Set-NetPawPolicy.ps1` have a setting for every
+intent except `Tier.Status` (status is never refused). `Tier.ConfirmApply` decides who may keep a change in a
+commit-confirm window: set it to NetworkConfigOperators, and a standard user may still apply, but the change is
+reverted when the window ends unless an operator or an administrator keeps it.
 An override may **tighten or loosen** an intent, within a hard floor:
 
 - **VirtualUnlock floor = NetworkConfigOperators.** A policy may raise it to Admin but never lower it below NCO.

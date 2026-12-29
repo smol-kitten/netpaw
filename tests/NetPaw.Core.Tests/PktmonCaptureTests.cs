@@ -45,6 +45,9 @@ public class PktmonCaptureTests
         // An error text, cut or changed output: busy.
         Assert.NotNull(PktmonCapture.BusyReason(idle, "Error: access is denied.", 0));
         Assert.NotNull(PktmonCapture.BusyReason(idle, "No filters.\r\nWarning: something else\r\n", 0));
+        // Exact match only: a single line that merely begins with the phrase is not the message (review of #170).
+        Assert.NotNull(PktmonCapture.BusyReason(idle, "No filters could be read: access is denied.", 0));
+        Assert.Null(PktmonCapture.BusyReason(idle, "  no filters.  ", 0));
         // NOT MEASURED: this German text is invented for the test, not read from a de-DE pktmon. Until the VM run
         // (tools/harness/vm-verify.ps1, RESULT|pktmon-*) shows the real output, a localized message is busy.
         Assert.NotNull(PktmonCapture.BusyReason(idle, "Keine Filter vorhanden.\r\n", 0));
