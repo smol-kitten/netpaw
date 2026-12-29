@@ -7,7 +7,11 @@
 #   tools/vm-harness.sh --run [--build <dir>] [--msi <file>] [--keep]
 #                                       full cycle: gates → sweep → clone → start → ssh → verify → stop+destroy
 #   tools/vm-harness.sh --gates         gates only, exit 0/3
-#   tools/vm-harness.sh --selftest      destroy-guard self-test, no API/ssh (template/peer/out-of-range VMIDs must be refused)
+#   tools/vm-harness.sh --selftest      destroy-guard + judge self-test, no API/ssh (template/peer/out-of-range VMIDs must
+#                                       be refused; a verify log with a missing key or a FAIL line must not pass)
+#
+# Evidence (DESIGN-G11): a --run writes every RESULT line, gate refusals included, to $RESDIR/<run>/result.txt. The run
+# passes only when the verify script exits 0, no line is FAIL, and every key in REQUIRED is present: a missing line fails.
 #
 # Authority split (measured 2026-10-29): the API token harness@pve!n4 (vault: pve.harness_token) sees only the pool,
 # the template, local-lvm and its own clones — every MUTATING call (clone/start/stop/destroy, peer start/stop) goes
@@ -19,20 +23,50 @@ PVE_HOST=${PVE_HOST:-10.10.10.1}; PVE_NODE=${PVE_NODE:-pve}; PVE_SSH=${PVE_SSH:-
 TPL=9160; PEER=9169; POOL=netpaw-harness; RANGE_LO=9161; RANGE_HI=9168; STALE_SECS=7200
 RUNDIR=${RUNDIR:-/run/netpaw-harness}; VAULT=/home/claude/.claude-memory/vault.py
 LOAD_MAX=20; THINPOOL_MAX=85; SSH_WAIT_MIN=15
+RESDIR=${RESDIR:-/var/lib/netpaw-harness}
 here=$(cd "$(dirname "$0")" && pwd); VERIFY="$here/harness/vm-verify.ps1"
-mode=check; build=; msi=; keep=0
+mode=check; build=; msi=; keep=0; resfile=
+# Keys vm-verify.ps1 prints on every full run. A key that is missing means a check did not run: the run fails.
+REQUIRED=(guard host bitlocker install version service root-owner service-privs pipe pipe-dacl pipe-network-deny import
+  apply apply-gateway peer-reach mgmt-untouched revert apply-by-guid pktmon-idle summary)
+# judge <verify log> [extra required keys...]: prints RESULT|judge|… lines; returns 0 only when the log passes.
+judge() {
+  local log=$1 k bad=0 nfail; shift
+  for k in "${REQUIRED[@]}" "$@"; do
+    if ! grep -q "^RESULT|$k|" "$log"; then echo "RESULT|judge|missing $k"; bad=1; fi; done
+  nfail=$(grep -c '^RESULT|[^|]*|FAIL' "$log" || true)
+  (( nfail > 0 )) && { echo "RESULT|judge|$nfail FAIL line(s)"; bad=1; }
+  if (( bad )); then echo "RESULT|judge|fail"; return 1; fi
+  echo "RESULT|judge|pass"; return 0; }
 if [[ ${1:-} == --selftest ]]; then   # no API, no ssh: the destroy guard against a fake pool listing (orchestrator m-8896)
   RANGE_LO=9161; RANGE_HI=9168; TPL=9160; PEER=9169
   destroyable() { [[ $1 =~ ^[0-9]+$ ]] && (( $1 >= RANGE_LO && $1 <= RANGE_HI && $1 != TPL && $1 != PEER )); }
   ok=1; for c in "9160 refused" "9169 refused" "9161 ok" "9168 ok" "9159 refused" "9170 refused" "150 refused" "x refused"; do
     set -- $c; if destroyable "$1"; then got=ok; else got=refused; fi
     [[ $got == "$2" ]] && echo "RESULT|selftest|$1 $got" || { echo "RESULT|selftest|$1 FAILED got $got want $2"; ok=0; }; done
+  st=$(mktemp -d); trap 'rm -rf "$st"' EXIT
+  for k in "${REQUIRED[@]}"; do echo "RESULT|$k|ok"; done > "$st/full.log"
+  grep -v '^RESULT|revert|' "$st/full.log" > "$st/missing.log"
+  { cat "$st/full.log"; echo "RESULT|apply|FAIL rc=1"; } > "$st/failline.log"
+  for c in "full pass" "missing fail" "failline fail"; do
+    set -- $c; if judge "$st/$1.log" >/dev/null; then got=pass; else got=fail; fi
+    [[ $got == "$2" ]] && echo "RESULT|selftest|judge $1 $got" || { echo "RESULT|selftest|judge $1 FAILED got $got want $2"; ok=0; }; done
+  if judge "$st/full.log" uninstall >/dev/null; then echo "RESULT|selftest|judge msi-extra FAILED got pass want fail"; ok=0
+  else echo "RESULT|selftest|judge msi-extra fail"; fi
   (( ok )) && exit 0 || exit 1
 fi
 while [[ $# -gt 0 ]]; do case $1 in
   --run) mode=run;; --sweep) mode=sweep;; --gates) mode=gates;; --build) build=$2; shift;; --msi) msi=$2; shift;;
   --keep) keep=1;; -h|--help) sed -n '2,13p' "$0"; exit 0;; *) echo "unknown flag $1" >&2; exit 2;; esac; shift; done
-say() { echo "RESULT|$*"; }
+say() { echo "RESULT|$*"; [[ -z $resfile ]] || echo "RESULT|$*" >> "$resfile"; }
+if [[ $mode == run ]]; then   # the run id and its result file exist before the gates, so a refusal is on record too
+  run=$(date -u +%Y%m%dT%H%M%S)
+  { mkdir -p "$RESDIR/$run" && : > "$RESDIR/$run/result.txt"; } 2>/dev/null \
+    || { echo "RESULT|run|FAILED cannot write $RESDIR/$run/result.txt (set RESDIR to a writable dir)"; exit 1; }
+  resfile="$RESDIR/$run/result.txt"
+  say "meta|run|$run head=$(git -C "$here/.." rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  [[ -z $msi ]] || say "meta|msi|$(basename "$msi") sha256=$(sha256sum "$msi" | cut -d' ' -f1)"
+fi
 refuse() { say "gate|refused:$*"; exit 3; }
 rssh() { ssh -o BatchMode=yes -o ConnectTimeout=8 "$PVE_SSH" "$@"; }   # read-only host facts only
 TOKEN=$(python3 "$VAULT" get pve.harness_token --reveal 2>/dev/null || true)
@@ -85,7 +119,7 @@ say "sweep|pool-qemu|$(jqd --arg p "$POOL" '[.data[] | select(.type=="qemu" and 
 mapfile -t used < <(jqd --arg p "$POOL" '.data[] | select(.type=="qemu" and .pool==$p) | .vmid' <<<"$res"); vmid=
 for c in $(seq $RANGE_LO $RANGE_HI); do [[ " ${used[*]:-} " == *" $c "* ]] || { vmid=$c; break; }; done
 [[ -n $vmid ]] || { say "run|FAILED no free VMID in $RANGE_LO-$RANGE_HI"; exit 1; }
-run=$(date -u +%Y%m%dT%H%M%S); name="netpaw-h-$run"; runfile="${RUNDIR:?}/${run:?}.vmid"; echo "$vmid" > "$runfile"
+name="netpaw-h-$run"; runfile="${RUNDIR:?}/${run:?}.vmid"; echo "$vmid" > "$runfile"
 tmp=$(mktemp -d); chmod 700 "$tmp"; key="$tmp/key"; peer_started=0; cloned=0; rc=0
 cleanup() {
   local r=$?; set +e; trap - EXIT
@@ -122,5 +156,11 @@ args=""
 [[ -n $build ]] && { scp -q -r "${SSHO[@]}" "$build" "harness@$ip:C:/harness/build"; args="$args -Build C:\\harness\\build"; }
 set +e; S "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\harness\\vm-verify.ps1 $args" | tr -d '\r' | tee "$tmp/verify.log" | grep -E '^RESULT\|'; rc=${PIPESTATUS[0]}; set -e
 grep -vE '^RESULT\|' "$tmp/verify.log" | sed 's/^/log|/' | head -40 || true
+grep -E '^RESULT\|' "$tmp/verify.log" >> "$resfile" || true
 say "verify|$vmid|exit $rc ($(grep -c '^RESULT|' "$tmp/verify.log" || true) RESULT lines) template-built=$(jqd '.data.description // ""' <<<"$tplcfg" | grep -oE 'Built [0-9-]+' || echo n/a)"
+extra=(); [[ -z $msi ]] || extra=(uninstall)
+jrc=0; judge "$tmp/verify.log" "${extra[@]}" > "$tmp/judge.log" || jrc=1
+while IFS= read -r l; do say "${l#RESULT|}"; done < "$tmp/judge.log"
+(( jrc == 0 )) || { (( rc != 0 )) || rc=1; }
+say "result|$resfile"
 exit $rc
