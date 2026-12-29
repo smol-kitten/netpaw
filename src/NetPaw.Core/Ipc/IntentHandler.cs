@@ -579,12 +579,18 @@ public sealed class IntentHandler(NetPawService svc, string journalDirectory, Ac
         try { _policy.Resolve(); _lastCheckError = null; }
         catch (Exception ex)   // broad on purpose, as in Tick
         {
-            // Once per distinct error, not once per check: a source that keeps throwing must not fill the log.
-            if (ex.Message != _lastCheckError) log("policy check failed: " + ex.Message);
+            // Once per distinct error plus one reminder per hour, not once per check: a source that keeps throwing
+            // must not fill the log.
+            if (ex.Message != _lastCheckError || now - _lastCheckErrorMs >= (long)PolicyTiers.FallbackReminder.TotalMilliseconds)
+            {
+                log("policy check failed: " + ex.Message);
+                _lastCheckErrorMs = now;
+            }
             _lastCheckError = ex.Message;
         }
     }
-    string? _lastCheckError;   // only the timer thread reads and writes it
+    string? _lastCheckError;   // only the timer thread reads and writes these two
+    long _lastCheckErrorMs;
 
     void TickLocked()
     {

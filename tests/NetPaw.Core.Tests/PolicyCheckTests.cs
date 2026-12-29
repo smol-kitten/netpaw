@@ -30,8 +30,8 @@ public class PolicyCheckTests
             new MachineStore(Path.Combine(dir, "profiles.d")), () => PolicyReader.Read(new DictionaryPolicySource([])));
         var log = new List<string>();
         var source = new MutableSource();
-        var policy = new PolicyTiers(source, Path.Combine(dir, "service", "policy.cache.json"), log.Add);
         long mono = 5_000_000;
+        var policy = new PolicyTiers(source, Path.Combine(dir, "service", "policy.cache.json"), log.Add) { Monotonic = () => mono };
         var handler = new IntentHandler(svc, Path.Combine(dir, "service"), log.Add, settleMs: 0, policy: policy) { Monotonic = () => mono };
         return (handler, source, log, ms => mono += ms);
     }
@@ -72,6 +72,22 @@ public class PolicyCheckTests
     }
 
     [Fact]
+    public void A_policy_that_stays_invalid_gets_one_reminder_per_hour()
+    {
+        var (h, src, log, advance) = Make();
+        src.Valid = false;
+        h.Tick();                                                            // first check: reason + fallback
+        for (var i = 0; i < 100; i++) { advance(31_000); h.Tick(); }        // 51 min: no reminder yet
+        Assert.DoesNotContain(log, l => l.StartsWith("policy still "));
+        for (var i = 0; i < 30; i++) { advance(31_000); h.Tick(); }         // past 1 h: one reminder
+        var r = Assert.Single(log, l => l.StartsWith("policy still "));
+        Assert.Contains("Tier.Dhcp", r);
+        Assert.Contains("default tier table", r);
+        Assert.Single(log, l => l.StartsWith("policy invalid: "));
+        Assert.Equal(3, log.Count(l => l.StartsWith("policy ")));           // reason, fallback, one reminder
+    }
+
+    [Fact]
     public void A_check_that_keeps_throwing_is_logged_once_per_error()
     {
         var (h, src, log, advance) = Make();
@@ -84,5 +100,7 @@ public class PolicyCheckTests
         src.Throw = null; h.Tick(); advance(31_000);                         // recovers
         src.Throw = "registry gone"; h.Tick();                               // a new failure after a success logs again
         Assert.Equal(2, log.Count(l => l == "policy check failed: registry gone"));
+        for (var i = 0; i < 120; i++) { advance(31_000); h.Tick(); }        // 62 min of the same error: one reminder
+        Assert.Equal(3, log.Count(l => l == "policy check failed: registry gone"));
     }
 }

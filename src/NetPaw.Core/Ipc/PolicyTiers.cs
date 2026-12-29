@@ -97,6 +97,12 @@ public sealed class PolicyTiers
         _audit = audit ?? (_ => { });
     }
 
+    /// <summary>Milliseconds on a monotonic clock, for the hourly reminder while the policy stays invalid. Tests set it.</summary>
+    public Func<long> Monotonic { get; init; } = () => Environment.TickCount64;
+
+    /// <summary>While the policy stays unreadable or invalid, the fallback line is repeated at most this often.</summary>
+    public static readonly TimeSpan FallbackReminder = TimeSpan.FromHours(1);
+
     /// <summary>Resolve the active overrides: the policy when it reads clean (and refresh the cache), else the
     /// last-known-good cache, else none (= defaults). Read once per request by the handler.</summary>
     public IReadOnlyDictionary<PolicyIntent, Tier> Resolve()
@@ -121,15 +127,23 @@ public sealed class PolicyTiers
         }
         // The reason is logged once per change, not once per request (review of #98).
         if (reason != _lastReason) { _audit("policy invalid: " + (reason ?? "unreadable")); _lastReason = reason; }
-        // The fallback is logged once per change too: the service timer resolves every 30 s (G9), so a policy that
-        // stays broken would otherwise write a line per check (review of the G9 tick, web-meds).
+        // The fallback is logged once per change too, plus one reminder per hour while it lasts: the service timer
+        // resolves every 30 s (G9), so a policy that stays broken would otherwise write a line per check (review of the
+        // G9 tick, web-meds; reminder rule from the orchestrator).
         var cached = ReadCache();
         var fallback = cached is not null ? "cache" : "default";
+        var now = Monotonic();
         if (fallback != _lastFallback)
         {
             _audit(cached is not null ? "policy unreadable or invalid; using the last-known-good cached policy"
                                       : "policy unreadable or invalid and no cache; using the default tier table");
-            _lastFallback = fallback;
+            _lastFallback = fallback; _lastFallbackLoggedMs = now;
+        }
+        else if (now - _lastFallbackLoggedMs >= (long)FallbackReminder.TotalMilliseconds)
+        {
+            _audit($"policy still unreadable or invalid ({reason ?? "unreadable"}); still using the "
+                   + (cached is not null ? "last-known-good cached policy" : "default tier table"));
+            _lastFallbackLoggedMs = now;
         }
         if (cached is not null) return new SourcedOverrides(cached, "cache");
         return EmptyOverrides;   // no overrides: every decision reads "default"
@@ -180,6 +194,7 @@ public sealed class PolicyTiers
     string? _lastReason;    // the last invalid-policy reason logged, so it is logged once per change
     string? _lastResolved;  // the last valid policy seen (names JSON), so a change is logged once
     string? _lastFallback;  // "cache" or "default" while the policy is invalid, so the fallback is logged once per change
+    long _lastFallbackLoggedMs;   // Monotonic ms of the last fallback line, for the hourly reminder
     readonly object _resolveLock = new();
 
     /// <summary>The overrides Resolve returned, with their source ("policy" or "cache") for the audit line's via=.</summary>
