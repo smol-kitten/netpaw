@@ -4,8 +4,8 @@ This page tells you which Windows builds NetPaw supports, which runtime it needs
 tray, the CLI and the service are not the same version. It is the "support policy" item of the 1.0 bar
 (`docs/PLAN-v1.0.md`, M5).
 
-**Status: draft for 1.0.** The build list comes from the 1.0 plan. The two deprecation windows and the .NET
-move are proposals until the 1.0 review accepts them.
+**Status:** the build list comes from the 1.0 plan. The two deprecation windows and the .NET move were accepted
+in the review of #173 (2026-12-29).
 
 ## Supported Windows builds
 
@@ -13,7 +13,7 @@ move are proposals until the 1.0 review accepts them.
 |---|---|
 | Windows 11 23H2 and later | supported |
 | Windows Server 2022 and later | supported |
-| Windows 10 | not supported. Microsoft ended support on 2025-10-14. NetPaw is not tested on it |
+| Windows 10 | not tested and not supported. Microsoft ended support on 2025-10-14. Nothing blocks the install |
 
 LLDP/CDP discovery uses the built-in `pktmon`. NetPaw finds the converter verb (`etl2pcap` or `pcapng`)
 from `pktmon help` and does not guess it.
@@ -22,8 +22,8 @@ from `pktmon help` and does not guess it.
 
 NetPaw targets **.NET 11** (`net11.0`, the tray `net11.0-windows`). It moved from .NET 10 LTS to .NET 11 in
 December 2026. .NET 11 is a Standard Term Support (STS) release. Microsoft publishes its end-of-support date on
-the [.NET support policy](https://dotnet.microsoft.com/platform/support/policy/dotnet-core) page. The proposal: NetPaw
-moves to a supported .NET release before that date.
+the [.NET support policy](https://dotnet.microsoft.com/platform/support/policy/dotnet-core) page. NetPaw moves to a
+supported .NET release before that date.
 
 The MSI needs the .NET 11 Desktop Runtime. The winget package declares it as a dependency
 (`Microsoft.DotNet.DesktopRuntime.11`).
@@ -57,12 +57,15 @@ Policy lives under `HKLM\Software\Policies\NetPaw` (`docs/policy.md`, `docs/ENTE
   policy is never half-applied.
 
 **Deprecation window.** A new schema version is accepted next to the old one for at least one minor release
-before the old one is refused.
+before the old one is refused. This needs code when schema 2 comes: today the service accepts exactly one value
+(`PolicyTiers.SchemaSupported`).
 
 ## Data on disk
 
-Profiles, settings and the service store keep their format between 0.x and 1.0, so you can roll back by
-uninstalling and installing the previous MSI (`docs/ENTERPRISE.md`, "What uninstall keeps"). A profile pack
+The goal for 1.0 is that profiles, settings and the service store keep a format that the previous release can
+still read, so you can roll back by uninstalling and installing the previous MSI. This is not verified yet: G5
+adds the adapter identity to profiles (`docs/PLAN-v1.0.md`), and the rollback test on the G11 harness is still
+open. What stays on disk after an uninstall: `docs/ENTERPRISE.md`, "What uninstall keeps". A profile pack
 (`docs/PACK-FORMAT.md`) carries its own `"version"` field.
 
 ## Security fixes

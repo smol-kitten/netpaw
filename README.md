@@ -9,7 +9,7 @@ again, then the Fortigate at `192.168.1.99`… NetPaw makes each of those one ke
 through *Control Panel → Network → Adapter → Properties → IPv4*. When the network still doesn't work, it
 tells you *what* is wrong and fixes it in one click.
 
-Free (MIT) · Windows 10/11 · .NET 11 · every change is a plain `netsh` command you can preview.
+Free (MIT) · Windows 11 23H2+ / Server 2022+ (not tested on Windows 10) · .NET 11 · every change is a plain `netsh` command you can preview.
 
 ![quick panel — type a vendor, a profile, or an IP](docs/panel.png)
 
