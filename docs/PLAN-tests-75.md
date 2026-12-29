@@ -144,7 +144,8 @@ Six layers, each with its own runner, listed in the order they can land. Items 1
 68. Reach mode onto the peer's subnet. temp address visible. ClearTemp removes it.
 69. Route add/delete through the service. route table diff before/after equals the plan.
 70. VLAN set on the test NIC (driver permitting). `RESULT|vlan|skipped:<reason>` when not.
-71. Policy change via registry applied without restart (G9 full) within 5 s.
+71. Policy change via registry applied without restart (G9 full): at the next request, and logged within 30 s
+    without one (PolicyCheckTests).
 72. Revert after a half-done apply (kill the service mid-plan): pre-state restored, journal moved aside.
 73. Auto-update from a local release mirror with a tampered MSI → refused. untampered → installed.
 74. Kill -9 the harness driver after `qm clone` → next run's sweep destroys the orphan.

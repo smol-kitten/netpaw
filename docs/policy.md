@@ -63,7 +63,9 @@ the required tier came from: `via=policy` (the live machine policy), `via=cache`
 the policy is unreadable or invalid now), `via=default` (no override for this intent), or `via=floor(... asked X)`
 (an override below the intent's floor, raised to the floor). The first request that sees a new or changed policy
 logs it once: `policy loaded: {...}` or `policy changed: {old} -> {new}`. No policy (no `Tier.*` value) logs
-nothing, and the first policy with a value after that logs `policy loaded`.
+nothing, and the first policy with a value after that logs `policy loaded`. Every request reads the policy, so
+a change applies at once. The service also re-reads it every 30 s, so the change is logged even when no request
+comes.
 The apply line names the adapter by alias and interface index (0.17, G5), the id is in the request and the
 journal, never on a command line:
 
