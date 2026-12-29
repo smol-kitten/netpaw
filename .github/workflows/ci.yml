@@ -449,6 +449,35 @@ jobs:
           $text = (Get-Content $out -Raw) + (Get-Content $err -Raw)
           "`nas standard user nptest (exit $($p.ExitCode)):`n``````n$text``````" >> $env:GITHUB_STEP_SUMMARY
           if ($p.ExitCode -ne 0 -or $text -notmatch 'nptest') { SvcLog; throw "standard user could not reach the service: exit $($p.ExitCode): $text" }
+          # Filtered-token admin (1.0 security tests, t-00072e 3). A member of Administrators in a normal logon with UAC on
+          # holds a filtered token (Administrators deny-only). The service must decide on that token: tier StandardUser, not
+          # Admin (threat model, "Who may do what"). IsInRole is false for a filtered token and needs no localized text.
+          # With UAC off the logon gets a full token: the case cannot be measured here, the summary says so, and the G11
+          # harness covers it.
+          $apw = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(18)) + 'a1!'
+          $asec = ConvertTo-SecureString $apw -AsPlainText -Force
+          New-LocalUser -Name npadm -Password $asec -AccountNeverExpires | Out-Null
+          Add-LocalGroupMember -Group Administrators -Member npadm
+          $acred = New-Object System.Management.Automation.PSCredential ("$env:COMPUTERNAME\npadm", $asec)
+          function AsNpadm([string]$exe, [string[]]$argv) {
+            $o = "$env:PUBLIC\npa-$([guid]::NewGuid().ToString('N')).txt"
+            $q = Start-Process $exe -ArgumentList $argv -Credential $acred -LoadUserProfile -WorkingDirectory $env:PUBLIC -RedirectStandardOutput $o -PassThru
+            if (-not $q.WaitForExit(60000)) { $q.Kill(); throw "$exe as npadm hung" }
+            [pscustomobject]@{ Code = $q.ExitCode; Text = [string](Get-Content $o -Raw) }
+          }
+          # Start-Process joins -ArgumentList without quotes, so the probe goes in a file (as AsNptest does).
+          $tf = "$env:PUBLIC\npa-token.ps1"
+          Set-Content $tf "if ((New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.SecurityIdentifier]'S-1-5-32-544')) { 'FULL' } else { 'FILTERED' }"
+          $tok = (AsNpadm 'pwsh' @('-NoProfile', '-File', $tf)).Text.Trim()
+          $lua = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name EnableLUA -ErrorAction SilentlyContinue).EnableLUA
+          $ast = AsNpadm "$dir\netpaw-cli.exe" @('service', 'status')
+          $tierLine = (($ast.Text -split "`r?`n") | Where-Object { $_ -match '^tier\s' }) -join ''
+          "`nadmin npadm in a normal logon (EnableLUA=$lua): token **$tok**, ``$tierLine`` (exit $($ast.Code))" >> $env:GITHUB_STEP_SUMMARY
+          if ($tok -eq 'FILTERED') {
+            if ($ast.Code -ne 0 -or $tierLine -notmatch 'StandardUser') { SvcLog; throw "a UAC-filtered admin token got '$tierLine' (exit $($ast.Code)), expected StandardUser" }
+          } elseif ($tok -eq 'FULL') { "  -> full admin token (UAC off on this runner): the filtered-token case is not measurable here; G11 harness case." >> $env:GITHUB_STEP_SUMMARY }
+          else { throw "could not read the token of npadm: '$tok'" }
+          Remove-LocalUser -Name npadm
           # PR 2: what a standard user may write, and typed change requests from one, end to end.
           function AsNptest([string]$script) {
             $f = "$env:PUBLIC\np-$([guid]::NewGuid().ToString('N')).ps1"; Set-Content $f $script
