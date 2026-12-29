@@ -25,7 +25,8 @@ The 1.0 exit list needs "verify-windows and the G11 harness are green on the 1.0
 | verify script `tools/harness/vm-verify.ps1` | merged. Smoke checks, data-root cases, pktmon measurements |
 | G11a Step 0 numbers (clone time, load, disk growth) | not measured: no template |
 | CI `verify-windows` on windows-latest | green on main. Holds pipe DACL, squat, SMB-loopback, planted profile |
-| CI oversize and junction cases (t-00072e 1+2) | local commit, waiting for a push slot |
+| CI oversize, junction and filtered-token admin cases (t-00072e 1–3) | local commits on `ci/security-pipe-junction`, waiting for a push slot |
+| driver result file and judge; `vm-upgrade.ps1` and the driver's `--upgrade-from` | local commits on `harness/result-judge` and `harness/upgrade-phase`, waiting for a push slot |
 
 ## NIC model
 
@@ -76,11 +77,11 @@ push. The harness runs only what CI cannot run. It does not repeat the CI cases.
 | squat | CI (done) | an impostor pipe while the service is stopped; a standard user adds an instance while it runs | client refuses the impostor; `SQUAT_DENIED` |
 | oversized JSON | CI (t-00072e 1, local) | a 70 KB line over the pipe | no `"ok":true`, service still answers, Event Log line |
 | junction in profiles.d | CI (t-00072e 2, local) + harness (`root-junction`, done) | profiles.d replaced by a junction to a folder with a profile | profile not listed |
-| filtered-token admin | **harness, new** | see below | the request gets the standard-user tier |
+| filtered-token admin | CI (t-00072e 3, local) when the runner gives a filtered token; else **harness, new** | see below | the request gets the standard-user tier |
 | remote pipe | **harness, new** (t-1db04a) | see below | open refused before the service reads a byte |
 | bad apply on the test NIC | harness (`apply`, `revert`, `mgmt-untouched`, done) + commit-confirm, new | apply a bad gateway, DNS to nowhere, a metric-1 route on net1 | net0 unchanged; revert restores DHCP |
-| upgrade 0.13.3 → rc, 0.14.0 → rc | **harness, new** | install old MSI, write settings and one profile, install rc | same settings and profile; service runs; version is rc |
-| rollback | **harness, new** | from the rc: uninstall, install the last 0.x MSI | same settings and profile; service runs |
+| upgrade 0.13.3 → rc, 0.14.0 → rc | **harness, new** (`vm-upgrade.ps1`, local) | install old MSI, write one user and one managed profile, install rc | same profile files (SHA-256) and both listed; service runs; version changed |
+| rollback | **harness, new** (`vm-upgrade.ps1`, local) | from the rc: uninstall, install the old MSI again | profile files kept by the uninstall and unchanged; service runs; old version |
 
 ### Filtered-token admin
 
@@ -88,7 +89,9 @@ A local admin with UAC on gets a filtered token in a normal logon. NetPaw must d
 membership (threat model, "Who may do what"). OpenSSH on Windows gives an admin a full token, so ssh alone cannot
 test this.
 
-Mechanism: the verify script creates a second local admin `npadmin` with a random password that only the
+CI tries it first: verify-windows starts a probe and the CLI as a new local admin in a normal logon, and checks the
+tier when the probe reports a filtered token (`WindowsPrincipal.IsInRole` is false). If the runner has UAC off, the
+summary says the case cannot be measured there. In the harness: the verify script creates a second local admin `npadmin` with a random password that only the
 script knows. It then starts the CLI as that user with a filtered token (`CreateProcessWithLogonW`, then
 `runas /trustlevel:0x20000` as the fallback). Step 0 of G11 measures which of the two gives a token with
 Administrators as deny-only. The result is `RESULT|filtered-admin|<tier the service logged>`. Pass is
