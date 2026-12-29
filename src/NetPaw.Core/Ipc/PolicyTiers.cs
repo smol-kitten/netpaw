@@ -116,17 +116,22 @@ public sealed class PolicyTiers
             }
             WriteCache(overrides);
             _lastReason = null;
+            _lastFallback = null;
             return new SourcedOverrides(overrides, "policy");
         }
         // The reason is logged once per change, not once per request (review of #98).
         if (reason != _lastReason) { _audit("policy invalid: " + (reason ?? "unreadable")); _lastReason = reason; }
+        // The fallback is logged once per change too: the service timer resolves every 30 s (G9), so a policy that
+        // stays broken would otherwise write a line per check (review of the G9 tick, web-meds).
         var cached = ReadCache();
-        if (cached is not null)
+        var fallback = cached is not null ? "cache" : "default";
+        if (fallback != _lastFallback)
         {
-            _audit("policy unreadable or invalid; using the last-known-good cached policy");
-            return new SourcedOverrides(cached, "cache");
+            _audit(cached is not null ? "policy unreadable or invalid; using the last-known-good cached policy"
+                                      : "policy unreadable or invalid and no cache; using the default tier table");
+            _lastFallback = fallback;
         }
-        _audit("policy unreadable or invalid and no cache; using the default tier table");
+        if (cached is not null) return new SourcedOverrides(cached, "cache");
         return EmptyOverrides;   // no overrides: every decision reads "default"
     }
 
@@ -174,6 +179,7 @@ public sealed class PolicyTiers
     string? _lastWritten;   // the JSON last persisted, so the cache is rewritten only when the policy changes
     string? _lastReason;    // the last invalid-policy reason logged, so it is logged once per change
     string? _lastResolved;  // the last valid policy seen (names JSON), so a change is logged once
+    string? _lastFallback;  // "cache" or "default" while the policy is invalid, so the fallback is logged once per change
     readonly object _resolveLock = new();
 
     /// <summary>The overrides Resolve returned, with their source ("policy" or "cache") for the audit line's via=.</summary>

@@ -576,9 +576,15 @@ public sealed class IntentHandler(NetPawService svc, string journalDirectory, Ac
         var now = Monotonic();
         if (now < Interlocked.Read(ref _nextPolicyCheckMs)) return;
         Interlocked.Exchange(ref _nextPolicyCheckMs, now + (long)PolicyCheckPeriod.TotalMilliseconds);
-        try { _policy.Resolve(); }
-        catch (Exception ex) { log("policy check failed: " + ex.Message); }   // broad on purpose, as in Tick
+        try { _policy.Resolve(); _lastCheckError = null; }
+        catch (Exception ex)   // broad on purpose, as in Tick
+        {
+            // Once per distinct error, not once per check: a source that keeps throwing must not fill the log.
+            if (ex.Message != _lastCheckError) log("policy check failed: " + ex.Message);
+            _lastCheckError = ex.Message;
+        }
     }
+    string? _lastCheckError;   // only the timer thread reads and writes it
 
     void TickLocked()
     {

@@ -53,6 +53,8 @@ last-known-good policy (or, with none, the defaults) applies — a newer policy 
 The last policy that read cleanly is cached to a SYSTEM/Administrators-only file in the service store. If the
 policy later becomes unreadable or invalid (access denied, a bad tier value), the service uses that
 **last-known-good** cache — so a tightening an admin applied is not silently lost — and writes a warn audit line.
+The reason and the fallback are each logged once per change, not on every read: the service re-reads the policy
+every 30 s, and a policy that stays broken writes no more lines until it changes or reads cleanly again.
 On a first run with no cache, it falls back to the default table. This fallback never collapses to a blanket
 deny — it reverts to the last-known-good or default tiers. (An administrator may still deliberately tighten an
 intent, including Renew, up to Admin via policy; "never deny-all" is about the unreadable-policy fallback, not a

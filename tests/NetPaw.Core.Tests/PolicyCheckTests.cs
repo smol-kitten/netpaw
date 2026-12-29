@@ -12,7 +12,14 @@ public class PolicyCheckTests
     sealed class MutableSource : ITierPolicySource
     {
         public IReadOnlyDictionary<PolicyIntent, Tier> Overrides = new Dictionary<PolicyIntent, Tier>();
-        public (IReadOnlyDictionary<PolicyIntent, Tier>, bool, string?) Read() => (Overrides, true, null);
+        public bool Valid = true;
+        public string? Throw;
+        public (IReadOnlyDictionary<PolicyIntent, Tier>, bool, string?) Read()
+        {
+            if (Throw is not null) throw new InvalidOperationException(Throw);
+            if (!Valid) return (new Dictionary<PolicyIntent, Tier>(), false, "Tier.Dhcp = 'x' is not a tier name");
+            return (Overrides, true, null);
+        }
     }
 
     static (IntentHandler Handler, MutableSource Source, List<string> Log, Func<long, long> Advance) Make()
@@ -46,5 +53,36 @@ public class PolicyCheckTests
         src.Overrides = new Dictionary<PolicyIntent, Tier> { [PolicyIntent.Dhcp] = Tier.NetworkConfigOperators };
         advance(30_000); h.Tick();
         Assert.Single(log, l => l.StartsWith("policy changed: "));
+    }
+
+    [Fact]
+    public void A_policy_that_stays_invalid_is_logged_once_not_once_per_check()
+    {
+        var (h, src, log, advance) = Make();
+        src.Valid = false;
+        for (var i = 0; i < 5; i++) { h.Tick(); advance(31_000); }          // five checks, 2.5 min
+        Assert.Single(log, l => l.StartsWith("policy invalid: "));
+        Assert.Single(log, l => l.Contains("no cache; using the default tier table"));
+        src.Valid = true; src.Overrides = new Dictionary<PolicyIntent, Tier> { [PolicyIntent.Dhcp] = Tier.Admin };
+        h.Tick(); advance(31_000);                                           // valid again: loaded, the cache is written
+        src.Valid = false;
+        for (var i = 0; i < 5; i++) { h.Tick(); advance(31_000); }          // broken again: now the cache applies
+        Assert.Equal(2, log.Count(l => l.StartsWith("policy invalid: ")));   // once per broken spell
+        Assert.Single(log, l => l.Contains("using the last-known-good cached policy"));
+    }
+
+    [Fact]
+    public void A_check_that_keeps_throwing_is_logged_once_per_error()
+    {
+        var (h, src, log, advance) = Make();
+        src.Throw = "registry gone";
+        for (var i = 0; i < 4; i++) { h.Tick(); advance(31_000); }
+        Assert.Single(log, l => l == "policy check failed: registry gone");
+        src.Throw = "access denied";
+        h.Tick(); advance(31_000);
+        Assert.Single(log, l => l == "policy check failed: access denied");
+        src.Throw = null; h.Tick(); advance(31_000);                         // recovers
+        src.Throw = "registry gone"; h.Tick();                               // a new failure after a success logs again
+        Assert.Equal(2, log.Count(l => l == "policy check failed: registry gone"));
     }
 }
