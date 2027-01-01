@@ -64,6 +64,7 @@ public sealed class NetPawService
     {
         Policy = _policyReader();
         Settings = Store.LoadSettings();
+        foreach (var k in Policy.Invalid) Store.Log($"policy value {k} is not a number" + (k.StartsWith("Allow") ? "; it counts as 0 (not allowed)" : "; it is ignored"));
         Store.MinLevel = Settings.LogLevel;
         if (Policy.WorkAdapter is not null) Settings.WorkAdapter = Policy.WorkAdapter;
         if (Policy.PanelHotkey is not null) Settings.PanelHotkey = Policy.PanelHotkey;

@@ -586,4 +586,106 @@ public class CommitConfirmTests
         Assert.Equal("good", Assert.Single(store.Load()).Name);
         Assert.Single(store.Errors, e => e.StartsWith("a.json") && e.Contains("null"));
     }
+
+    // ---- second review round (2027-01-01) ----
+
+    [Fact]
+    public void A_revert_by_hand_after_a_second_apply_goes_back_to_the_confirmed_state()
+    {
+        var r = new Rig();
+        Assert.True(r.Apply(30).Ok); r.Nics.Current = Applied(); Assert.True(r.Apply(30).Ok);
+        var rev = r.Handler.Handle(new ServiceRequest(ServiceProtocol.Version, RequestKind.RevertLastApply), "PC\\anna (session 2)", Tier.StandardUser);
+        Assert.True(rev.Ok, rev.Error); Assert.Equal(1, r.Reverts); Assert.False(r.Armed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_guarded_change_that_fails_halfway_is_still_reverted(bool throws)
+    {
+        // static -> DHCP: the address step works, the (critical) DNS step does not
+        var r = new Rig(); r.Nics.Current = Applied(); var n = 0;
+        if (throws) r.Runner.ThrowOn = _ => ++n == 2 ? new InvalidOperationException("tool gone") : null;
+        else r.Runner.FailContaining = "dnsservers";
+        var resp = r.Send(RequestKind.Dhcp, confirm: 30);
+        Assert.False(resp.Ok); Assert.True(r.Armed);
+        r.Runner.ThrowOn = null; r.Runner.FailContaining = null; r.Nics.Current = Fx.Adapter(dhcp: true); r.Runner.Ran.Clear();
+        r.Ticks(16);
+        Assert.Contains(r.Runner.Ran, s => s.Arguments.Contains("source=static") && s.Arguments.Contains("192.168.1.50")); Assert.False(r.Armed);
+    }
+
+    [Fact]
+    public void A_journal_that_cannot_be_read_at_start_does_not_cost_the_revert()
+    {
+        var r = new Rig();
+        Assert.True(r.Apply(30).Ok); r.Now = r.Now.AddSeconds(45);
+        File.WriteAllText(r.Handler.JournalPath, "{}");
+        r.Handler = r.NewHandler();
+        using (var held = new FileStream(r.Handler.JournalPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            r.Handler.Interrupted();
+        Assert.Equal(1, r.Reverts); Assert.False(r.Armed);
+    }
+
+    [Fact]
+    public void A_journal_that_cannot_be_written_leaves_no_window_behind()
+    {
+        var r = new Rig();
+        Directory.CreateDirectory(r.Handler.JournalPath);        // a folder in the way: the write throws before any command
+        Assert.ThrowsAny<Exception>(() => r.Apply(30));
+        Assert.Empty(r.Runner.Ran); Assert.False(r.Armed);
+    }
+
+    [Fact]
+    public void A_request_on_an_adapter_that_is_being_reverted_is_refused_and_the_revert_goes_on()
+    {
+        var r = new Rig();
+        Assert.True(r.Apply(30).Ok); r.Nics.Current = Applied();
+        r.Runner.ThrowOn = _ => new IOException("busy"); r.Ticks(16);   // the first attempt throws: "reverting" stays on disk
+        r.Runner.ThrowOn = null;
+        var again = r.Apply(30);
+        Assert.False(again.Ok); Assert.Contains("the service is reverting 'lab'", again.Error);
+        r.Ticks(1); Assert.Equal(1, r.Reverts); Assert.False(r.Armed);
+    }
+
+    [Fact]
+    public void A_caller_who_may_not_confirm_cannot_end_the_window_with_a_plain_apply()
+    {
+        var r = new Rig(tiers: new() { [PolicyIntent.ConfirmApply] = Tier.NetworkConfigOperators });
+        Assert.True(r.Apply(30).Ok); r.Nics.Current = Applied();
+        var plain = r.Apply(confirm: null);
+        Assert.False(plain.Ok); Assert.Contains("waits for a confirm by tier NetworkConfigOperators", plain.Error); Assert.True(r.Armed);
+        // an added address is fine and keeps the window
+        var add = r.Handler.Handle(new ServiceRequest(ServiceProtocol.Version, RequestKind.Reach) { Target = "10.9.0.1/24", ReplacePrimary = false }, "PC\\carl (session 4)", Tier.StandardUser);
+        Assert.True(add.Ok, add.Error); Assert.True(r.Armed);
+        r.Ticks(16); Assert.Equal(1, r.Reverts);
+    }
+
+    [Fact]
+    public void An_absent_adapter_keeps_its_revert_until_it_is_back()
+    {
+        var r = new Rig();
+        Assert.True(r.Apply(30).Ok);
+        r.Nics.Current = Fx.Adapter("Wi-Fi", dhcp: true);        // the dock is unplugged
+        r.Ticks(40);
+        Assert.Equal(0, r.Reverts); Assert.True(r.Armed);
+        Assert.Single(r.Log, l => l.Contains("is not present"));
+        r.Nics.Current = Applied(); r.Ticks(1);
+        Assert.Equal(1, r.Reverts); Assert.False(r.Armed);
+    }
+
+    [Fact]
+    public void The_own_revert_to_dhcp_works_with_AllowDhcp_off()
+    {
+        var r = new Rig(storePolicy: new() { ["AllowDhcp"] = false });
+        Assert.True(r.Apply(30).Ok); r.Nics.Current = Applied();
+        r.Ticks(16); Assert.Equal(1, r.Reverts); Assert.False(r.Armed);
+    }
+
+    [Fact]
+    public void An_allow_value_that_is_not_a_number_denies_and_is_named()
+    {
+        var p = PolicyReader.Read(new DictionaryPolicySource(new Dictionary<string, object> { ["AllowUserProfiles"] = "false", ["AllowReach"] = 1, ["CommitConfirmMinSeconds"] = "soon" }));
+        Assert.False(p.AllowUserProfiles); Assert.True(p.AllowReach); Assert.True(p.AllowScan); Assert.Null(p.CommitConfirmMinSeconds);
+        Assert.Equal(["AllowUserProfiles", "CommitConfirmMinSeconds"], p.Invalid);
+    }
 }

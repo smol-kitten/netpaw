@@ -54,6 +54,8 @@ last-known-good policy (or, with none, the defaults) applies — a newer policy 
 
 ## Fail-closed behaviour
 
+An `Allow*` value that is present but not a number counts as `0` (not allowed), and NetPaw logs its name.
+
 The last policy that read cleanly is cached to a SYSTEM/Administrators-only file in the service store. If the
 policy later becomes unreadable or invalid (access denied, a bad tier value), the service uses that
 **last-known-good** cache — so a tightening an admin applied is not silently lost — and writes a warn audit line.
