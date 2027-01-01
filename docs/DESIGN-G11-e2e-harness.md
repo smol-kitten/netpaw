@@ -25,8 +25,8 @@ The 1.0 exit list needs "verify-windows and the G11 harness are green on the 1.0
 | verify script `tools/harness/vm-verify.ps1` | merged. Smoke checks, data-root cases, pktmon measurements |
 | G11a Step 0 numbers (clone time, load, disk growth) | not measured: no template |
 | CI `verify-windows` on windows-latest | green on main. Holds pipe DACL, squat, SMB-loopback, planted profile |
-| CI oversize, junction and filtered-token admin cases (t-00072e 1–3) | local commits on `ci/security-pipe-junction`, waiting for a push slot |
-| driver result file and judge; `vm-upgrade.ps1` and the driver's `--upgrade-from` | local commits on `harness/result-judge` and `harness/upgrade-phase`, waiting for a push slot |
+| CI oversize, junction and filtered-token admin cases (t-00072e 1–3) | written (`verify-windows` in ci.yml) |
+| driver result file and judge; `vm-upgrade.ps1` and the driver's `--upgrade-from` | written, not run on a VM |
 
 ## NIC model
 
@@ -75,13 +75,13 @@ push. The harness runs only what CI cannot run. It does not repeat the CI cases.
 |---|---|---|---|
 | pipe DACL | CI (done) + harness (`pipe-dacl`, done) | read the SDDL of `\\.\pipe\NetPaw` | exactly the expected ACEs |
 | squat | CI (done) | an impostor pipe while the service is stopped; a standard user adds an instance while it runs | client refuses the impostor; `SQUAT_DENIED` |
-| oversized JSON | CI (t-00072e 1, local) | a 70 KB line over the pipe | no `"ok":true`, service still answers, Event Log line |
-| junction in profiles.d | CI (t-00072e 2, local) + harness (`root-junction`, done) | profiles.d replaced by a junction to a folder with a profile | profile not listed |
-| filtered-token admin | CI (t-00072e 3, local) when the runner gives a filtered token; else **harness, new** | see below | the request gets the standard-user tier |
+| oversized JSON | CI (t-00072e 1) | a 70 KB line over the pipe | no `"ok":true`, service still answers, Event Log line |
+| junction in profiles.d | CI (t-00072e 2) + harness (`root-junction`, done) | profiles.d replaced by a junction to a folder with a profile | profile not listed |
+| filtered-token admin | CI (t-00072e 3) when the runner gives a filtered token; else **harness, new** | see below | the request gets the standard-user tier |
 | remote pipe | **harness, new** (t-1db04a) | see below | open refused before the service reads a byte |
 | bad apply on the test NIC | harness (`apply`, `revert`, `mgmt-untouched`, done) + commit-confirm, new | apply a bad gateway, DNS to nowhere, a metric-1 route on net1 | net0 unchanged; revert restores DHCP |
-| upgrade 0.13.3 → rc, 0.14.0 → rc | **harness, new** (`vm-upgrade.ps1`, local) | install old MSI, write one user and one managed profile, install rc | same profile files (SHA-256) and both listed; service runs; version changed |
-| rollback | **harness, new** (`vm-upgrade.ps1`, local) | from the rc: uninstall, install the old MSI again | profile files kept by the uninstall and unchanged; service runs; old version |
+| upgrade 0.13.3 → rc, 0.14.0 → rc | **harness, new** (`vm-upgrade.ps1`) | install old MSI, write one user and one managed profile, install rc | same profile files (SHA-256) and both listed; service runs; version changed |
+| rollback | **harness, new** (`vm-upgrade.ps1`) | from the rc: uninstall, install the old MSI again | profile files kept by the uninstall and unchanged; service runs; old version |
 
 ### Filtered-token admin
 
@@ -120,7 +120,8 @@ cannot run a command in a container (the pve API has no exec call for LXC). The 
 | 2. `pct exec 9169 -- smbclient …` over root ssh | nothing new | breaks the rule that root ssh only reads |
 | 3. a second Windows clone opens `\\<clone>\pipe\NetPaw` | nothing new on the peer | two clones at a time: double load on pve |
 
-The driver code for this case waits for the operator's choice.
+The orchestrator chose option 1 on 2027-01-01, with option 3 as the fallback. The change in CT 9169 still needs the operator's OK,
+and the driver code for this case waits for it.
 
 ### Upgrade and rollback
 
