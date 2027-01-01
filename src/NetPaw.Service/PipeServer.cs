@@ -63,6 +63,14 @@ public sealed class PipeServer(Action<string> log, IntentHandler? intents = null
         {
             try { await pipe.WaitForConnectionAsync(stop); }
             catch (OperationCanceledException) { await pipe.DisposeAsync(); break; }
+            catch (IOException)
+            {
+                // The client opened this instance and closed it before the wait began (ERROR_NO_DATA). That is the client's
+                // business, never a reason to stop the service. The new instance exists before this one goes, as below.
+                var fresh = Create(firstInstance: false);
+                await pipe.DisposeAsync(); pipe = fresh;
+                continue;
+            }
             var next = Create(firstInstance: false);
             try { await slots.WaitAsync(stop); }
             catch (OperationCanceledException) { await pipe.DisposeAsync(); await next.DisposeAsync(); break; }
@@ -105,8 +113,11 @@ public sealed class PipeServer(Action<string> log, IntentHandler? intents = null
             log("request refused: " + why);
             reply = ServiceResponse.Fail(why);
         }
-        try { await pipe.WriteAsync(ServiceProtocol.Encode(reply), stop); await pipe.FlushAsync(stop); }
-        catch (IOException) { }   // the client went away; nothing to tell it
+        // Its own limit: a client that never reads must not keep the slot (a reply larger than the pipe buffer waits for the reader).
+        using var write = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        write.CancelAfter(ReadTimeout);
+        try { await pipe.WriteAsync(ServiceProtocol.Encode(reply), write.Token); await pipe.FlushAsync(write.Token); }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException) { }   // the client went away or does not read; nothing to tell it
     }
 
     static readonly string BuildVersion = (typeof(PipeServer).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)

@@ -21,6 +21,10 @@ public static partial class ProfileGuard
     /// <summary>Every reason a profile sent over the pipe is refused (lengths, characters, address math); empty when it is acceptable.</summary>
     public static IReadOnlyList<string> Check(Profile p)
     {
+        // JSON null lands in a non-nullable property or list; refuse it here, or one bad managed file throws in every reader.
+        if (p is null) return ["the profile is null."];
+        if (p.Name is null || p.Addresses is null || p.Dns is null || p.Routes is null) return ["name, addresses, dns and routes must not be null (leave the key out instead)."];
+        if (p.Addresses.Any(x => x is null) || p.Dns.Any(x => x is null) || p.Routes.Any(x => x is null)) return ["addresses, dns and routes must not contain null."];
         var errors = new List<string>();
         // Addresses first: Validate() does IP math on them and would throw on garbage.
         if (p.Addresses.Count > MaxAddresses) errors.Add($"At most {MaxAddresses} addresses.");

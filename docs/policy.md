@@ -39,6 +39,8 @@ commit-confirm window: set it to NetworkConfigOperators, and a standard user may
 reverted when the window ends unless an operator or an administrator keeps it.
 An override may **tighten or loosen** an intent, within a hard floor:
 
+- **Dhcp and Reach pass the same virtual-adapter gate as ApplyProfile.** They carry no `appliesTo`, so a caller needs the
+  VirtualUnlock tier to change a virtual adapter. A reach that uses a managed profile also obeys that profile's `appliesTo`.
 - **VirtualUnlock floor = NetworkConfigOperators.** A policy may raise it to Admin but never lower it below NCO.
   (A managed, admin-defined profile may always target a virtual adapter it lists, independent of this.)
 - Every other intent has an implicit floor of StandardUser.

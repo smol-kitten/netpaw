@@ -36,8 +36,14 @@ public sealed class WindowsUpdateEnvironment(string serviceDir, Action<string> l
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (null, ex.Message); }
     }
 
+    /// <summary>The longest one download may take, headers and body together.</summary>
+    static readonly TimeSpan DownloadLimit = TimeSpan.FromMinutes(10);
+
     public async Task<HttpAnswer> Get(string url, CancellationToken ct)
     {
+        // HttpClient.Timeout ends with the response headers here (ResponseHeadersRead); this limit covers the body too.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(DownloadLimit); ct = limit.Token;
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.UserAgent.ParseAdd("NetPaw-service");
         using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);

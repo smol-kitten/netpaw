@@ -73,7 +73,7 @@ public sealed class MachineStore
                 foreach (var p in profiles)
                 {
                     var problems = Ipc.ProfileGuard.Check(p);
-                    if (problems.Count > 0) { Errors.Add($"{Path.GetFileName(file)}: profile '{p.Name}' skipped: {string.Join(" ", problems)}"); continue; }
+                    if (problems.Count > 0) { Errors.Add($"{Path.GetFileName(file)}: profile '{p?.Name}' skipped: {string.Join(" ", problems)}"); continue; }
                     p.AutoSwitchConfirmed = false;
                     // G5 review decision 3: managed profiles bind by MAC/alias (a GUID differs per host); an adapterId is dropped, visibly.
                     if (p.AdapterId is not null) { Errors.Add($"{Path.GetFileName(file)}: profile '{p.Name}': adapterId ignored (managed profiles bind by MAC or name)"); p.AdapterId = null; }

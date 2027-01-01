@@ -124,6 +124,7 @@ public sealed class IntentHandler(NetPawService svc, string journalDirectory, Ac
     public ServiceResponse Handle(ServiceRequest r, string caller, Tier callerTier)
     {
         if (r.Kind == RequestKind.Listen) return Listen(r, caller, callerTier);   // read-only and long (10..120 s): must not hold the change gate
+        if (r.Kind == RequestKind.InstallUpdate) return InstallUpdate(r, caller, callerTier);   // a download: holding the gate would stop Tick(), so an armed window would not revert
         lock (_gate)
         {
             try
@@ -136,8 +137,8 @@ public sealed class IntentHandler(NetPawService svc, string journalDirectory, Ac
                 var report = r.Kind switch
                 {
                     RequestKind.ApplyProfile => ApplyProfile(r, caller, callerTier, overrides, confirm),
-                    RequestKind.Dhcp => Run(ApplyPlanner.PlanDhcp(Adapter(r)), caller, require: Capability.Dhcp, confirm: confirm, replacesWindow: true),
-                    RequestKind.Reach => Reach(r, caller, confirm),
+                    RequestKind.Dhcp => Run(ApplyPlanner.PlanDhcp(Target(Adapter(r), null, caller, callerTier, overrides)), caller, require: Capability.Dhcp, confirm: confirm, replacesWindow: true),
+                    RequestKind.Reach => Reach(r, caller, callerTier, overrides, confirm),
                     RequestKind.ClearTemp => ClearTemp(),
                     RequestKind.DeleteRoute => DeleteRoute(r, caller),
                     RequestKind.ResetAdapter => Run(ApplyPlanner.PlanResetAdapter(Adapter(r)), caller),
@@ -146,7 +147,6 @@ public sealed class IntentHandler(NetPawService svc, string journalDirectory, Ac
                     RequestKind.Prefer => Run(Connectivity.Advisor.PlanPrefer(Adapter(r), svc.GetAdapters()), caller),
                     RequestKind.SetMtu => SetMtu(r, caller),
                     RequestKind.RevertLastApply => RevertLastApply(caller, callerTier, overrides, confirm),
-                    RequestKind.InstallUpdate => InstallUpdate(r, caller),
                     RequestKind.ConfirmApply => Confirm(r, caller, callerTier),
                     _ => throw new Rejected($"{r.Kind} is not a change request"),
                 };
@@ -212,46 +212,73 @@ public sealed class IntentHandler(NetPawService svc, string journalDirectory, Ac
         var adapter = r.Adapter is null && r.AdapterId is null && r.AdapterMac is null && bound ? Safe(svc.AdapterFor(p)) : Adapter(r);
         if (r.Adapter is null && r.AdapterId is null && r.AdapterMac is null && bound && p.AdapterId is null)
             log($"adapter '{adapter.Name}' resolved by the profile's {(p.AdapterMac is { Length: > 0 } ? "MAC" : "alias")}: profile '{p.Name}' carries no adapter id");
-        // appliesTo binding + virtual-adapter guard (t-0e5511).
-        var listed = p.AppliesTo is { IsEmpty: false } b && b.Matches(adapter.Name, adapter.Mac);
-        // RESTRICT: when appliesTo is present it binds the profile for ANY caller — no match, no apply.
-        if (p.AppliesTo is { IsEmpty: false } bind && !listed)
-            throw new Rejected($"profile '{p.Name}' is restricted to [{bind.Describe()}] and does not match adapter '{adapter.Name}' ({adapter.Mac})");
-        // UNLOCK a non-host-facing (virtual) adapter: a managed (admin-defined) profile may, or a caller that the
-        // VirtualUnlock tier gate (default NCO, policy floor NCO) allows. A standard user's own inline appliesTo
-        // must not let them reach a VPN/TAP adapter. Routed through Decide so the decision is audited.
-        if (!adapter.HostFacing)
-        {
-            var mayUnlock = listed && (p.Managed || _policy.Decide(PolicyIntent.VirtualUnlock, callerTier, overrides, caller).Allowed);
-            if (!mayUnlock)
-                throw new Rejected($"'{adapter.Name}' is a virtual adapter; only a managed profile or a caller at tier {PolicyTiers.Required(PolicyIntent.VirtualUnlock, overrides)} may target it (via appliesTo)");
-        }
+        Target(adapter, p, caller, callerTier, overrides);
         var plan = svc.PlanProfile(p, adapter);
         return Journaled(plan, caller, () => svc.ApplyAndVerify(plan, settleMs), confirm, replacesWindow: true);
     }
 
+    /// <summary>The gate every intent that writes an address passes (ApplyProfile, Dhcp, Reach): the profile's appliesTo binding and the
+    /// virtual-adapter guard (t-0e5511). Returns the adapter, throws <see cref="Rejected"/> when the caller may not target it.</summary>
+    /// <param name="p">The profile that is applied; null for DHCP and for a reach that uses no profile.</param>
+    AdapterInfo Target(AdapterInfo adapter, Model.Profile? p, string caller, Tier callerTier, IReadOnlyDictionary<PolicyIntent, Tier> overrides)
+    {
+        var listed = p?.AppliesTo is { IsEmpty: false } b && b.Matches(adapter.Name, adapter.Mac);
+        // RESTRICT: when appliesTo is present it binds the profile for ANY caller — no match, no apply.
+        if (p?.AppliesTo is { IsEmpty: false } bind && !listed)
+            throw new Rejected($"profile '{p.Name}' is restricted to [{bind.Describe()}] and does not match adapter '{adapter.Name}' ({adapter.Mac})");
+        // UNLOCK a non-host-facing (virtual) adapter: a managed (admin-defined) profile may, or a caller that the
+        // VirtualUnlock tier gate (default NCO, policy floor NCO) allows. A standard user's own inline appliesTo
+        // must not let them reach a VPN/TAP adapter. Without a profile there is no appliesTo to list the adapter, so the
+        // tier alone decides. Routed through Decide so the decision is audited.
+        if (!adapter.HostFacing)
+        {
+            var mayUnlock = (p is null || listed) && (p?.Managed == true || _policy.Decide(PolicyIntent.VirtualUnlock, callerTier, overrides, caller).Allowed);
+            if (!mayUnlock)
+                throw new Rejected($"'{adapter.Name}' is a virtual adapter; only a managed profile or a caller at tier {PolicyTiers.Required(PolicyIntent.VirtualUnlock, overrides)} may target it{(p is null ? "" : " (via appliesTo)")}");
+        }
+        return adapter;
+    }
+
     /// <summary>Reach: validates the target, resolves the decision and applies the temporary address.</summary>
-    ApplyReport Reach(ServiceRequest r, string caller, ConfirmSpec? confirm = null)
+    ApplyReport Reach(ServiceRequest r, string caller, Tier callerTier, IReadOnlyDictionary<PolicyIntent, Tier> overrides, ConfirmSpec? confirm = null)
     {
         if (!ProfileGuard.IsIPv4OrPrefix(r.Target)) throw new Rejected("reach target must be an IPv4 address or a.b.c.d/n");
         var adapter = Adapter(r);
         var d = svc.ResolveReach(r.Target!, adapter);
+        Target(adapter, d.Profile, caller, callerTier, overrides);
         var (plan, _) = svc.Reach(d, adapter, dryRun: true, r.ReplacePrimary);
         return Journaled(plan, caller, () => svc.Reach(d, adapter, dryRun: false, r.ReplacePrimary).Outcome, confirm, replacesWindow: true);
     }
 
-    /// <summary>ClearTemp: removes every temporary address the service tracks.</summary>
-    /// <summary>Update from CatWinget: capability gate, then the installer does resolve → download → verify twice → msiexec.
-    /// The request carries a version and a channel at most; never a URL or a path.</summary>
-    ApplyReport InstallUpdate(ServiceRequest r, string caller)
+    /// <summary>Update from CatWinget: tier and capability gate, then the installer does resolve → download → verify twice → msiexec.
+    /// The request carries a version and a channel at most; never a URL or a path. The checks hold the change gate, the download does
+    /// not: <see cref="Tick"/> must be able to revert an armed window meanwhile. The installer allows one run at a time itself.</summary>
+    ServiceResponse InstallUpdate(ServiceRequest r, string caller, Tier callerTier)
     {
-        svc.Require(Capability.CatWingetUpdate);
-        if (installer is null) throw new Rejected("updates from CatWinget are not available in this service build");
-        if (r.Channel is not null && r.Channel is not ("stable" or "prerelease")) throw new Rejected("channel must be stable or prerelease");
-        log($"update: requested by {caller} (version {r.Version ?? "newest"}, channel {r.Channel ?? "stable"}, downgrade {(r.AllowDowngrade == true ? "allowed" : "refused")})");
-        return installer.Install(r.Version, r.Channel, r.AllowDowngrade == true).GetAwaiter().GetResult();
+        try
+        {
+            lock (_gate)
+            {
+                var overrides = _policy.Resolve();
+                if (!_policy.Decide(PolicyIntent.InstallUpdate, callerTier, overrides, caller).Allowed)
+                    throw new Rejected($"InstallUpdate needs tier {PolicyTiers.Required(PolicyIntent.InstallUpdate, overrides)} or higher; you are {callerTier} (the audit line is in the Application event log, source NetPaw: 'tier decision')");
+                svc.Reload();
+                Window(r, overrides);   // refuses a confirm window on this intent, as for every other kind
+                svc.Require(Capability.CatWingetUpdate);
+            }
+            if (installer is null) throw new Rejected("updates from CatWinget are not available in this service build");
+            if (r.Channel is not null && r.Channel is not ("stable" or "prerelease")) throw new Rejected("channel must be stable or prerelease");
+            log($"update: requested by {caller} (version {r.Version ?? "newest"}, channel {r.Channel ?? "stable"}, downgrade {(r.AllowDowngrade == true ? "allowed" : "refused")})");
+            var report = installer.Install(r.Version, r.Channel, r.AllowDowngrade == true).GetAwaiter().GetResult();
+            return new(ServiceProtocol.Version, report.Success) { Apply = report, Error = report.Success ? null : "one or more steps failed" };
+        }
+        catch (Rejected ex) { return ServiceResponse.Fail(ex.Message); }
+        catch (DeniedByPolicyException ex) { return ServiceResponse.Fail("denied by policy: " + ex.Message); }
+        catch (InvalidOperationException ex) { return ServiceResponse.Fail(ex.Message); }
+        catch (Exception ex) when (ex is FormatException or ArgumentException) { return ServiceResponse.Fail("request refused: " + ex.Message); }
     }
 
+    /// <summary>ClearTemp: removes every temporary address the service tracks.</summary>
     ApplyReport ClearTemp()
     {
         var outcome = svc.ClearTemp();
@@ -292,25 +319,29 @@ public sealed class IntentHandler(NetPawService svc, string journalDirectory, Ac
     /// written by 0.16 (alias + MAC only).</param>
     public sealed record PreApply(string Adapter, string Mac, string Title, string Caller, DateTimeOffset At, Model.Profile Before, string? Id = null);
 
-    /// <summary>Writes last-apply.json with the adapter's state before the first command; drops the previous snapshot on failure.
-    /// Returns the snapshot (G4: the state a commit-confirm window returns to), null when none was written.</summary>
-    PreApply? SavePreState(ApplyPlan plan, string caller)
+    /// <summary>The adapter's state now, before the first command (G4: the state a commit-confirm window returns to); null when the plan
+    /// touches no adapter or the adapter is gone. Writes nothing.</summary>
+    PreApply? Snapshot(ApplyPlan plan, string caller)
     {
-        if (string.IsNullOrEmpty(plan.Adapter)) return null;   // clear-temp and the like: no adapter is touched, the last snapshot stays valid
-        try
-        {
-            // G5: by the id the plan was built from (a rename in between must not snapshot another adapter); by alias only for a plan without one.
-            var live = svc.GetAdapters();
-            var a = plan.AdapterId is { Length: > 0 } ? live.FirstOrDefault(x => string.Equals(x.Id, plan.AdapterId, StringComparison.OrdinalIgnoreCase))
-                                                      : live.FirstOrDefault(x => string.Equals(x.Name, plan.Adapter, StringComparison.OrdinalIgnoreCase));
-            if (a is null) { DropPreState("adapter not found"); return null; }   // never leave a PREVIOUS apply's snapshot as "last apply" (review of #105)
-            var before = new Model.Profile { Name = "pre-apply", Adapter = a.Name, AdapterId = a.Id, AdapterMac = a.Mac, Dhcp = a.Dhcp };
-            if (!a.Dhcp) { before.Addresses = [.. a.Addresses]; before.Gateway = a.Gateways.FirstOrDefault(); before.Dns = [.. a.Dns]; }
-            var pre = new PreApply(a.Name, a.Mac, plan.Title, caller, DateTimeOffset.Now, before, a.Id);
-            File.WriteAllText(PreApplyPath, JsonSerializer.Serialize(pre, ServiceProtocol.Json));
-            return pre;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { DropPreState(ex.Message); return null; }
+        if (string.IsNullOrEmpty(plan.Adapter)) return null;
+        // G5: by the id the plan was built from (a rename in between must not snapshot another adapter); by alias only for a plan without one.
+        var live = svc.GetAdapters();
+        var a = plan.AdapterId is { Length: > 0 } ? live.FirstOrDefault(x => string.Equals(x.Id, plan.AdapterId, StringComparison.OrdinalIgnoreCase))
+                                                  : live.FirstOrDefault(x => string.Equals(x.Name, plan.Adapter, StringComparison.OrdinalIgnoreCase));
+        if (a is null) return null;
+        var before = new Model.Profile { Name = "pre-apply", Adapter = a.Name, AdapterId = a.Id, AdapterMac = a.Mac, Dhcp = a.Dhcp };
+        if (!a.Dhcp) { before.Addresses = [.. a.Addresses]; before.Gateway = a.Gateways.FirstOrDefault(); before.Dns = [.. a.Dns]; }
+        return new PreApply(a.Name, a.Mac, plan.Title, caller, DateTimeOffset.Now, before, a.Id);
+    }
+
+    /// <summary>Writes the snapshot to last-apply.json. Without one (or when the write fails) the previous file is dropped: it must never
+    /// stand as the "last apply" of a later change (review of #105). False when nothing was written.</summary>
+    bool SavePreState(ApplyPlan plan, PreApply? pre)
+    {
+        if (string.IsNullOrEmpty(plan.Adapter)) return false;   // clear-temp and the like: no adapter is touched, the last snapshot stays valid
+        if (pre is null) { DropPreState("adapter not found"); return false; }
+        try { File.WriteAllText(PreApplyPath, JsonSerializer.Serialize(pre, ServiceProtocol.Json)); return true; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { DropPreState(ex.Message); return false; }
     }
 
     /// <summary>Deletes the previous snapshot and logs why nothing can be reverted after this apply.</summary>
@@ -363,26 +394,38 @@ public sealed class IntentHandler(NetPawService svc, string journalDirectory, Ac
     }
 
     /// <summary>Writes the pre-state and inflight.json, runs the apply, removes inflight.json, logs the result; G4: arms the confirm window after a successful apply.</summary>
-    /// <param name="replacesWindow">True for the kinds that can arm a window themselves (ApplyProfile, Dhcp, Reach, RevertLastApply): their snapshot is the new
-    /// pre-state, so an armed window on the adapter is cancelled. False for Renew, Release, ResetAdapter, SetMtu, Prefer and the rest: the armed window stays and
+    /// <remarks>An armed window on the adapter stays until the new change succeeded, and a new window then keeps the OLD window's pre-state: an unconfirmed
+    /// change is never the state to go back to. A new window is on disk before the first command runs, so a crash or a power cut between the
+    /// change and the end of its verification still ends in a revert (<see cref="Resume"/>).</remarks>
+    /// <param name="replacesWindow">True for the kinds that can arm a window themselves (ApplyProfile, Dhcp, Reach, RevertLastApply): a successful one
+    /// replaces an armed window on the adapter. False for Renew, Release, ResetAdapter, SetMtu, Prefer and the rest: the armed window stays and
     /// still reverts to the snapshot that predates them (review of #153: a Renew after a bad apply must not drop the safety net, and a lower-tier intent must
     /// not be able to remove a window its caller may not confirm).</param>
     ApplyReport Journaled(ApplyPlan plan, string caller, Func<ApplyOutcome?> apply, ConfirmSpec? confirm = null, bool replacesWindow = false)
     {
         if (plan.IsEmpty) return ApplyReport.From(plan, null);
         Directory.CreateDirectory(journalDirectory);
-        if (replacesWindow) CancelPending(plan.AdapterId, $"a new apply ('{plan.Title}' by {caller})");   // G4: the snapshot taken next is the new pre-state, so the old window would restore the wrong one
-        var pre = SavePreState(plan, caller);   // G13: written before the first command runs, so a revert is possible even after a half-done apply
-        if (confirm is not null) RefuseUnlessRevertible(plan, pre);   // G4: a window that could never revert is refused before anything changes
+        var old = replacesWindow && plan.AdapterId is { } nic ? LoadPending().FirstOrDefault(x => x.State == Armed && SameNic(x, nic)) : null;
+        var pre = Snapshot(plan, caller);
+        var back = old?.Before ?? pre;          // what a new window returns to
+        if (confirm is not null) RefuseUnlessRevertible(plan, back);   // G4: a window that could never revert is refused before anything changes
+        var saved = SavePreState(plan, pre);    // G13: written before the first command runs, so a revert is possible even after a half-done apply
+        if (confirm is not null && !saved) RefuseUnlessRevertible(plan, null);
+        Pending? window = null; string? notWritten = null;
+        if (confirm is { } spec) (window, notWritten) = Persist(plan, back!, old is { } o && o.ConfirmTier > spec.Tier ? spec with { Tier = o.ConfirmTier } : spec, caller);
         File.WriteAllText(JournalPath, JsonSerializer.Serialize(new Journal(plan.Title, plan.Adapter, caller, DateTimeOffset.Now,
             plan.Steps.Select(s => s.CommandLine).ToList()), ServiceProtocol.Json));
         ApplyOutcome? outcome;
         try { outcome = apply(); }
-        finally { File.Delete(JournalPath); }
+        catch { if (window is not null) PutBack(window, old); throw; }
+        finally { TryDelete(JournalPath); }
         var report = ApplyReport.From(plan, outcome);
+        if (!report.Success) { if (window is not null) PutBack(window, old); }
+        else if (old is not null) Replaced(old, $"a new apply ('{plan.Title}' by {caller})", drop: window is null);
         log($"{plan.Title} on {plan.AdapterLabel} for {caller}: {(report.Success ? "ok" : "FAILED")}{(report.VerifyDiffs.Count > 0 ? " (verify: " + string.Join("; ", report.VerifyDiffs) + ")" : "")}");
         if (confirm is not { } c) return report;
-        var notArmed = report.Success ? Arm(plan, pre!, c, caller) : "the apply did not succeed, so nothing was armed; the pre-apply snapshot is kept for RevertLastApply";
+        var notArmed = !report.Success ? "the apply did not succeed, so nothing was armed; the pre-apply snapshot is kept for RevertLastApply" + (old is null ? "" : $"; the earlier window ('{old.Title}') is still armed")
+            : window is null ? notWritten : Arm(plan, window, c, caller);
         if (notArmed is null) return report with { ConfirmArmed = true, ConfirmSeconds = c.Seconds };
         plan.Warnings.Add("commit-confirm was NOT armed: " + notArmed);
         return ApplyReport.From(plan, outcome) with { ConfirmArmed = false, ConfirmNotArmed = notArmed };
@@ -483,37 +526,54 @@ public sealed class IntentHandler(NetPawService svc, string journalDirectory, Ac
         File.Move(tmp, PendingPath, overwrite: true);
     }
 
-    /// <summary>Arms the window after a successful apply. Null when armed; otherwise the reason (the file could not be written) — the caller is told in
-    /// <see cref="ApplyReport.ConfirmNotArmed"/>. The snapshot itself was checked before the apply ran (<see cref="RefuseUnlessRevertible"/>).</summary>
-    string? Arm(ApplyPlan plan, PreApply pre, ConfirmSpec c, string caller)
+    /// <summary>Writes the window to disk BEFORE the change runs, in place of an armed one on the same adapter. The caller holds the gate, so no tick and
+    /// no confirm sees it until the change is done; only a service that dies in between finds it at the next start. Null and the reason when the file
+    /// could not be written: the change still runs (the snapshot for RevertLastApply was written), and the caller is told in <see cref="ApplyReport.ConfirmNotArmed"/>.</summary>
+    (Pending? Window, string? Why) Persist(ApplyPlan plan, PreApply back, ConfirmSpec c, string caller)
     {
         var now = Clock();
-        var p = new Pending(pre.Adapter, pre.Id!, pre.Mac, plan.Title, caller, now, now.AddSeconds(c.Seconds), plan.Profile?.Gateway, plan.Profile?.Dns ?? [], c.Tier, pre, Reason: c.Reason);
-        try
-        {
-            var list = LoadPending(); list.RemoveAll(x => SameNic(x, pre.Id!)); list.Add(p); SavePending(list);
-            var mono = Monotonic();
-            _clocks[p.Id] = new Clocks(mono + c.Seconds * 1000L, mono + settleMs);
-            log($"armed commit-confirm: {c.Seconds} s on {plan.AdapterLabel} for {caller} ({c.Reason ?? "requested"}; confirm needs tier {c.Tier}; probes: {p.Probes})");
-            return null;
-        }
+        var p = new Pending(back.Adapter, back.Id!, back.Mac, plan.Title, caller, now, now.AddSeconds(c.Seconds), plan.Profile?.Gateway, plan.Profile?.Dns ?? [], c.Tier, back, Reason: c.Reason);
+        try { var list = LoadPending(); list.RemoveAll(x => SameNic(x, p.Id)); list.Add(p); SavePending(list); return (p, null); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             var why = $"the window could not be written ({ex.Message}); the change is in place with no automatic revert, revert by hand (RevertLastApply) if needed";
-            log($"commit-confirm not armed for '{plan.Title}': {why}"); return why;
+            log($"commit-confirm not armed for '{plan.Title}': {why}"); return (null, why);
         }
     }
 
-    /// <summary>Drops the armed window on this adapter (a new apply or a manual revert replaces its pre-state). A window being reverted is left alone.</summary>
-    void CancelPending(string? adapterId, string why)
+    /// <summary>Starts the clock of a persisted window after the change succeeded: the full time counts from now, not from before the apply. Always arms
+    /// (returns null): if the later deadline cannot be written, the one on disk is only earlier.</summary>
+    string? Arm(ApplyPlan plan, Pending p, ConfirmSpec c, string caller)
     {
-        if (adapterId is null) return;
-        var list = LoadPending();
-        var gone = list.Where(x => x.State == Armed && SameNic(x, adapterId)).ToList();
-        if (gone.Count == 0) return;
-        list.RemoveAll(gone.Contains);
-        SavePending(list);
-        foreach (var p in gone) { _clocks.Remove(p.Id); _attempts.Remove(p.Id); Ended(p, "cancelled", why.StartsWith("a new apply") ? "new-apply" : "revert", why); log($"commit-confirm window on {p.Adapter} ('{p.Title}' by {p.Caller}) cancelled by {why}"); }
+        var now = Clock(); var mono = Monotonic();
+        try { var list = LoadPending(); list.RemoveAll(x => SameNic(x, p.Id)); list.Add(p with { ArmedAt = now, Deadline = now.AddSeconds(c.Seconds) }); SavePending(list); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log($"commit-confirm: the deadline on {p.Adapter} could not be updated ({ex.Message}); after a service restart the window ends a few seconds early"); }
+        _clocks[p.Id] = new Clocks(mono + c.Seconds * 1000L, mono + settleMs);
+        _attempts.Remove(p.Id);
+        log($"armed commit-confirm: {c.Seconds} s on {plan.AdapterLabel} for {caller} ({c.Reason ?? "requested"}; confirm needs tier {p.ConfirmTier}; probes: {p.Probes})");
+        return null;
+    }
+
+    /// <summary>The change failed: its window goes, and the window it would have replaced is armed again, with its own clock still running.</summary>
+    void PutBack(Pending window, Pending? old)
+    {
+        try { var list = LoadPending(); list.RemoveAll(x => SameNic(x, window.Id)); if (old is not null) list.Add(old); SavePending(list); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log($"commit-confirm: could not take back the window on {window.Adapter} after a failed apply ({ex.Message}); the service reverts it at its deadline"); }
+    }
+
+    /// <summary>The new change succeeded, so the older armed window on the adapter is over. <paramref name="drop"/>: no new window took its place on disk.</summary>
+    void Replaced(Pending old, string why, bool drop)
+    {
+        if (drop) { var list = LoadPending(); list.RemoveAll(x => x.State == Armed && SameNic(x, old.Id)); SavePending(list); }
+        _clocks.Remove(old.Id); _attempts.Remove(old.Id);
+        Ended(old, "cancelled", "new-apply", why);
+        log($"commit-confirm window on {old.Adapter} ('{old.Title}' by {old.Caller}) cancelled by {why}");
+    }
+
+    void TryDelete(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log($"{Path.GetFileName(path)} could not be removed: {ex.Message}"); }
     }
 
     /// <summary>ConfirmApply: the window on the named adapter (id, then MAC, then alias; the only one when none is named) is closed by a caller
@@ -641,6 +701,7 @@ public sealed class IntentHandler(NetPawService svc, string journalDirectory, Ac
             var report = RevertTo(p.Before, caller, Tier.Admin, _policy.Resolve());
             log($"commit-confirm {reason}: '{p.Title}' on {p.Adapter} reverted {(report.Success ? "ok" : "with FAILED steps; the window is closed, nothing re-armed")}");
             Ended(p, report.Success ? "reverted" : "revert-failed", reason, "service");
+            if (!report.Success) KeepSnapshot(p);
         }
         catch (Exception ex)
         {
@@ -651,14 +712,19 @@ public sealed class IntentHandler(NetPawService svc, string journalDirectory, Ac
             }
             log($"commit-confirm {reason}: revert of '{p.Title}' on {p.Adapter} FAILED ({ex.Message}); given up after {attempt} attempts, the window is closed, nothing re-armed; the pre-apply snapshot is kept for RevertLastApply");
             Ended(p, "revert-failed", reason, "service");
-            // Each attempt went through Journaled, which snapshots the state before the revert (the bad change) into last-apply.json; put the
-            // window's own snapshot back so that a RevertLastApply by hand returns to the state before the confirmed apply, not to the bad change.
-            try { File.WriteAllText(PreApplyPath, JsonSerializer.Serialize(p.Before, ServiceProtocol.Json)); }
-            catch (Exception io) when (io is IOException or UnauthorizedAccessException) { log($"commit-confirm: could not restore last-apply.json ({io.Message})"); }
+            KeepSnapshot(p);
         }
         list.RemoveAll(x => SameNic(x, p.Id)); _clocks.Remove(p.Id); _attempts.Remove(p.Id);
         try { SavePending(list); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log($"commit-confirm: could not update confirm-pending.json after the revert ({ex.Message}); it is retried on the next tick"); }
+    }
+
+    /// <summary>After a revert that failed. Each attempt went through Journaled, which snapshots the state before the revert (the bad change) into
+    /// last-apply.json; put the window's own snapshot back so that a RevertLastApply by hand returns to the state before the confirmed apply.</summary>
+    void KeepSnapshot(Pending p)
+    {
+        try { File.WriteAllText(PreApplyPath, JsonSerializer.Serialize(p.Before, ServiceProtocol.Json)); }
+        catch (Exception io) when (io is IOException or UnauthorizedAccessException) { log($"commit-confirm: could not restore last-apply.json ({io.Message})"); }
     }
 
     /// <summary>Start-up (review decisions 3 + 4): a window in "reverting" is reverted once more; an armed window past its deadline is reverted now
@@ -676,9 +742,10 @@ public sealed class IntentHandler(NetPawService svc, string journalDirectory, Ac
                 else if (now >= p.Deadline) Revert(list, p, "timeout");
                 else
                 {
-                    var leftMs = (long)(p.Deadline - now).TotalMilliseconds;
+                    // Never longer than the window itself: a clock set back across the restart must not stretch it (the in-process clock is gone).
+                    var leftMs = (long)Math.Min((p.Deadline - now).TotalMilliseconds, (p.Deadline - p.ArmedAt).TotalMilliseconds);
                     _clocks[p.Id] = new Clocks(Monotonic() + leftMs, Monotonic() + settleMs);   // from here on the in-process clock decides
-                    list[list.IndexOf(p)] = p with { ArmedAt = now, FailedTicks = 0 };
+                    list[list.IndexOf(p)] = p with { ArmedAt = now, Deadline = now.AddMilliseconds(leftMs), FailedTicks = 0 };
                     log($"re-armed commit-confirm: {leftMs / 1000} s left on {p.Adapter} for {p.Caller} (service restarted inside the window; probes count after the settle)");
                 }
             }
