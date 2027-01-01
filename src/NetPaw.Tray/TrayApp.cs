@@ -108,7 +108,9 @@ sealed class TrayApp : ApplicationContext
         _ = Task.Run(MigrateAndRepairAutorun);
         _checker = new ConnectivityChecker(Probe) { WlanReader = n => Wlan.Read(_svc.Runner, n), Dot1xReader = n => Dot1x.Read(_svc.Runner, n) };
         _menu = new ContextMenuStrip { Renderer = new DarkMenuRenderer(), Font = Theme.Base, ShowImageMargin = true, ShowCheckMargin = false };
-        _menu.Opening += (_, _) => { _menuOpen = true; BuildMenu(); };
+        // WinForms cancels Opening for a menu without items, and the first one is empty until BuildMenu ran: without the reset the first
+        // right-click shows nothing, Closed never comes, and every balloon waits for a menu that is not open.
+        _menu.Opening += (_, e) => { BuildMenu(); e.Cancel = false; _menuOpen = true; };
         _menu.Closed += (_, _) => { _menuOpen = false; FlushDeferred(); };
         _tray = new NotifyIcon { Icon = Icons.Paw(Theme.Down), Text = "NetPaw", Visible = true, ContextMenuStrip = _menu };
         _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) { if (_svc.Settings.TrayClick == "main") ShowMain(); else TogglePanel(); } };
@@ -396,6 +398,7 @@ sealed class TrayApp : ApplicationContext
     {
         var w = Work; if (w is null) { Notify("No adapter", "Pick a work adapter first.", ToolTipIcon.Warning); return; }
         if (!_svc.Allowed(Capability.Scan)) { Denied(Capability.Scan); return; }
+        if (!Elevated) { Notify("Scan needs administrator rights", NeedsElevation("The scan"), ToolTipIcon.Info, force: true); Status?.Invoke(NeedsElevation("The scan"), "warn"); return; }
         if (_busy) { Notify("Busy", "Another change is still running.", ToolTipIcon.Warning); return; }
         using var f = new ScanForm(this, w);
         f.ShowDialog();
@@ -435,7 +438,7 @@ sealed class TrayApp : ApplicationContext
                 if (!ok) { _svc.DeclineAutoSwitch(p); Notify("Auto-switch off", $"'{p.Name}' will not switch automatically on this machine.", ToolTipIcon.Info); return; }
                 _svc.ConfirmAutoSwitch(p);
             }
-            _autoSwitchUndo = _svc.Capture("before auto-switch", live);
+            _autoSwitchUndo = _svc.Snapshot("before auto-switch", live);
             if (_svc.Settings.Repair.IncidentLog) (_incidents ??= new IncidentLog(_svc.Store.IncidentsFile)).Append(new Incident(DateTimeOffset.Now, live.Name, "auto-switch", "", p.Name, d.Reason, []));
             TelemetryHost.Event("apply", "auto-switch", p.Dhcp ? "dhcp" : "static");
             ApplyProfileVerified(p, live);
@@ -837,6 +840,10 @@ sealed class TrayApp : ApplicationContext
         Execute(ServiceChange.Dhcp(w), ApplyPlanner.PlanDhcp(w));
     }
 
+    /// <summary>Scan and Find routers change the adapter many times from this process; the service has no intent for that, so without
+    /// rights every step would fail and the result would describe the unchanged configuration.</summary>
+    public static string NeedsElevation(string what) => $"{what} tries many addresses from NetPaw itself and needs administrator rights. Close NetPaw and start it with 'Run as administrator'.";
+
     void Denied(Capability c) { var msg = new DeniedByPolicyException(c).Message; Status?.Invoke(msg, "error"); Notify("Not allowed", msg, ToolTipIcon.Warning); }
 
     public void ApplyPreset(Presets.Preset preset)
@@ -845,7 +852,7 @@ sealed class TrayApp : ApplicationContext
         var d = _svc.ResolvePreset(preset, w);
         if (d.Kind == ReachKind.AlreadyReachable) { Status?.Invoke(d.Explanation, "ok"); Notify("Already reachable", d.Explanation, ToolTipIcon.Info); return; }
         var (plan, _) = _svc.Reach(d, w, dryRun: true);
-        Execute(ServiceChange.Reach(d.Target, w), plan, () => _svc.Reach(d, w).Outcome!, d.Explanation);
+        Execute(ServiceChange.For(d, w, !_svc.Settings.ReachAsSecondary), plan, () => _svc.Reach(d, w).Outcome!, d.Explanation);
     }
 
     /// <summary>One TCP connect, verdict in the status line and a balloon. No address change — reach mode's read-only cousin.</summary>
@@ -872,7 +879,7 @@ sealed class TrayApp : ApplicationContext
             case ReachKind.AlreadyReachable: Status?.Invoke(d.Explanation, "ok"); Notify("Already reachable", d.Explanation, ToolTipIcon.Info); return;
         }
         var (plan, _) = _svc.Reach(d, w, dryRun: true, replace);
-        Execute(ServiceChange.Reach(d.Target, w, replace), plan, () =>
+        Execute(ServiceChange.For(d, w, replace ?? !_svc.Settings.ReachAsSecondary), plan, () =>
         {
             // Elevated mode: re-run through the local service so temp addresses get tracked; plan is identical.
             // (In service mode the NetPaw service does this and tracks the temp address in its own store.)

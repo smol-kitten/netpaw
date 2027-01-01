@@ -467,10 +467,17 @@ public sealed class NetPawService
         return last;
     }
 
-    /// <summary>Snapshot the adapter's live configuration into a profile.</summary>
+    /// <summary>Snapshot the adapter's live configuration into a profile the user keeps; needs the UserProfiles capability.</summary>
     public Profile Capture(string name, AdapterInfo adapter)
     {
         Require(Capability.UserProfiles);
+        return Snapshot(name, adapter);
+    }
+
+    /// <summary>The adapter's live configuration in memory, to go back to it later (scan, auto-switch undo). Nothing is saved, so no
+    /// capability is needed: a machine with managed profiles only can still scan and auto-switch.</summary>
+    public Profile Snapshot(string name, AdapterInfo adapter)
+    {
         var p = new Profile { Name = name, Adapter = adapter.Name, AdapterId = adapter.Id, AdapterMac = adapter.Mac, Dhcp = adapter.Dhcp };
         if (!adapter.Dhcp)
         {

@@ -166,6 +166,9 @@ public sealed record Snapshot(
 {
     /// <summary>Secondary adapter: only the gateway was pinged, so "no internet" is not a finding here.</summary>
     public bool Partial { get; init; }
+    /// <summary>A scan candidate that could not be applied: nothing was measured.</summary>
+    public bool ApplyFailed { get; init; }
+    public static Snapshot NotApplied(AdapterInfo adapter) => new(DateTimeOffset.Now, adapter, false, false, false, [], [], null, false) { ApplyFailed = true };
     /// <summary>One result per configured DNS server (Ok = it replied at all). Empty when checks are off.</summary>
     public IReadOnlyList<ProbeResult> DnsServers { get; init; } = [];
     public bool AnyDnsServerAnswers => DnsServers.Any(d => d.Ok);

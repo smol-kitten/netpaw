@@ -177,8 +177,8 @@ sealed class NetworkMapPanel : UserControl
     {
         if (_cts is not null) { _cts.Cancel(); return; }
         if (!_app.Service.Allowed(Capability.TempAddresses) || !_app.Service.Allowed(Capability.Scan)) { _status.Text = "Temporary addresses or scanning are disabled by policy; the router finder needs both."; return; }
+        if (!_app.Elevated) { _status.Text = TrayApp.NeedsElevation("The router finder"); return; }
         _routers.Items.Clear();
-        _cts = new CancellationTokenSource(); _find.Text = "Cancel";
         var svc = _app.Service;
         var live = svc.GetAdapters().FirstOrDefault(a => a.Name == _adapter.Name) ?? _adapter;
         var dropLease = false;
@@ -189,6 +189,7 @@ sealed class NetworkMapPanel : UserControl
             if (r != DialogResult.Yes) { _status.Text = "Cancelled — apply a static profile first to probe without losing the lease."; return; }
             dropLease = true;
         }
+        _cts = new CancellationTokenSource(); _find.Text = "Cancel";   // after the question: a "No" returns without the finally below
         var (add, remove) = svc.Borrower(live, dropLease);
         var finder = new RouterFinder(add, remove, _arp);
         var cands = RouterFinder.Candidates(svc.Presets);

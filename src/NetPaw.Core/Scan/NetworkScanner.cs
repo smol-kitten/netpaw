@@ -58,7 +58,7 @@ public sealed class NetworkScanner(Func<Profile, CancellationToken, Task<Snapsho
         return score;
     }
 
-    public static string Verdict(Snapshot s) => !s.Link ? "link down" : !s.HasAddress ? "no address" : !s.GatewayOk ? "gateway silent" : !s.InternetOk ? "intranet only" : s.DnsCheck is { Ok: false } ? "internet, DNS failing" : "online";
+    public static string Verdict(Snapshot s) => s.ApplyFailed ? "not applied" : !s.Link ? "link down" : !s.HasAddress ? "no address" : !s.GatewayOk ? "gateway silent" : !s.InternetOk ? "intranet only" : s.DnsCheck is { Ok: false } ? "internet, DNS failing" : "online";
 
     public async Task<List<ScanResult>> Run(IReadOnlyList<Profile> candidates, ScanMode mode, IProgress<ScanProgress>? progress = null, CancellationToken ct = default)
     {
