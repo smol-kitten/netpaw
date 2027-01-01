@@ -72,7 +72,7 @@ public sealed class PktmonCapture
     {
         if (_lldpAgentCmdlet == false || AgentEnabled.Contains(adapterName)) return;
         var step = Step.PowerShell("LLDP agent", $"if (Get-Command Enable-NetLldpAgent -ErrorAction SilentlyContinue) {{ Enable-NetLldpAgent -NetAdapterName '{adapterName.Replace("'", "''")}' -ErrorAction SilentlyContinue; 'yes' }} else {{ 'no' }}");
-        var (_, o) = await RunAsync(step.FileName, step.Arguments, 15_000, ct).ConfigureAwait(false);
+        var (_, o) = await RunAsync(Planning.SystemTool.Resolve(step.FileName), step.Arguments, 15_000, ct).ConfigureAwait(false);
         _lldpAgentCmdlet = o.Contains("yes");
         AgentEnabled.Add(adapterName);
     }

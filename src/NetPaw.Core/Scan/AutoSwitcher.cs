@@ -82,6 +82,8 @@ public sealed class AutoSwitcher(IArpProvider arp, Func<IpAddr, CancellationToke
         }
 
         // No lease: static networks. Borrow each static candidate's own primary address and ARP its gateway (max 5).
+        // Same evidence rules as with a lease: the score threshold (a shared VRRP/HSRP MAC alone never matches) and never two answers.
+        var found = new List<(Profile P, NetworkFingerprint Seen)>();
         foreach (var p in candidates.Where(p => !p.Dhcp && p.Gateway is not null && p.Primary is not null).Take(5))
         {
             ct.ThrowIfCancellationRequested();
@@ -90,11 +92,14 @@ public sealed class AutoSwitcher(IArpProvider arp, Func<IpAddr, CancellationToke
             try
             {
                 var (mac, _) = await arp.Probe(p.Gateway!, temp.Address, ct);
-                if (mac is not null && string.Equals(mac, p.Fingerprint!.GatewayMac, StringComparison.OrdinalIgnoreCase))
-                    return new Decision(p, $"gateway {p.Gateway} answered with {mac}", new NetworkFingerprint(mac, null, $"{temp.Network}/{temp.PrefixLength}"));
+                if (mac is null) continue;
+                var seen = new NetworkFingerprint(mac, null, $"{temp.Network}/{temp.PrefixLength}");
+                if (p.Fingerprint!.Score(seen) >= NetworkFingerprint.MatchThreshold) found.Add((p, seen));
             }
             finally { await removeTemp(temp, CancellationToken.None); }
         }
-        return new Decision(null, "no static candidate's gateway answered", null);
+        if (found.Count > 1) return new Decision(null, $"ambiguous: {string.Join(", ", found.Select(x => x.P.Name))} all match", found[0].Seen);
+        if (found.Count == 1) return new Decision(found[0].P, $"gateway {found[0].P.Gateway} answered with {found[0].Seen.GatewayMac}", found[0].Seen);
+        return new Decision(null, "no static candidate's gateway matched", null);
     }
 }

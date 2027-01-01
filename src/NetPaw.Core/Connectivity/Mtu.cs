@@ -19,16 +19,31 @@ public static class Mtu
     public static async Task<MtuResult?> Discover(IProbe probe, string host, int timeoutMs = 1000, CancellationToken ct = default)
     {
         var probes = 0;
+        var silent = false;                             // the last failure was a timeout: too big for a silent hop, or just a lost ping
         /// <summary>One DF ping at this MTU (payload = MTU minus headers); counts the probe.</summary>
-        async Task<bool> Passes(int mtu) { probes++; return (await probe.PingDf(host, mtu - Overhead, timeoutMs, ct)).Ok; }
-        if (!await Passes(Floor)) return null;
-        if (await Passes(1500)) return new MtuResult(host, 1500, probes);
-        int lo = Floor, hi = 1500;                      // lo passes, hi fails
-        while (hi - lo > 1)
+        async Task<bool> Passes(int mtu)
         {
-            var mid = (lo + hi) / 2;
-            if (await Passes(mid)) lo = mid; else hi = mid;
+            probes++;
+            var r = await probe.PingDf(host, mtu - Overhead, timeoutMs, ct);
+            if (!r.Ok) silent = r.Detail != "too big";
+            return r.Ok;
         }
-        return new MtuResult(host, lo, probes);
+        if (!await Passes(Floor)) return null;
+        var lo = Floor;                                 // passes
+        for (var round = 0; round < 4; round++)
+        {
+            if (await Passes(1500)) return new MtuResult(host, 1500, probes);
+            int hi = 1500; var hiSilent = silent;       // fails
+            while (hi - lo > 1)
+            {
+                var mid = (lo + hi) / 2;
+                if (await Passes(mid)) lo = mid; else { hi = mid; hiSilent = silent; }
+            }
+            // One lost ping must not become a "path MTU" with a persistent fix: ask once more at the size that got no answer.
+            if (!hiSilent || !await Passes(hi)) return new MtuResult(host, lo, probes);
+            lo = hi;
+            if (lo == 1500) return new MtuResult(host, 1500, probes);
+        }
+        return null;                                    // pings keep getting lost: no number is better than a wrong one
     }
 }

@@ -191,7 +191,8 @@ public static class Advisor
     {
         var plan = ApplyPlan.For($"prefer {preferred.Name}", preferred);
         plan.Steps.Add(Step.Netsh($"Metric 10 on {preferred.Name}", $"interface ipv4 set interface {preferred.Index} metric=10"));   // G5: by index
-        foreach (var o in all.Where(o => o.Index != preferred.Index && o.HasGateway && o.Index > 0))   // by index (unique, positive here), never by alias or an empty id
+        // Only the rivals the advice is about: raising the metric of a full-tunnel VPN would move its traffic out of the tunnel.
+        foreach (var o in all.Where(o => o.Index != preferred.Index && o.HasGateway && o.Index > 0 && o.HostFacing && VpnDetector.Classify(o.Name, o.Description) is null))   // by index (unique, positive here), never by alias or an empty id
             plan.Steps.Add(Step.Netsh($"Metric 50 on {o.Name}", $"interface ipv4 set interface {o.Index} metric=50", critical: false));
         return plan;
     }

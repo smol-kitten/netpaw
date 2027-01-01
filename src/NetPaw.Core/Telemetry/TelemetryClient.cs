@@ -70,7 +70,7 @@ public sealed class TelemetryClient : IDisposable
         try
         {
             var batch = new List<Dictionary<string, object?>>();
-            while (_errors.TryDequeue(out var e) && batch.Count < 20) batch.Add(e);
+            while (batch.Count < 20 && _errors.TryDequeue(out var e)) batch.Add(e);
             if (batch.Count > 0) await Send("api/v2/errors", new { errors = batch });
         }
         finally { _flushLock.Release(); }

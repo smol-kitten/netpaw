@@ -68,7 +68,7 @@ public sealed class IntentWatcher(int ownPid, Func<int, string?> processName)
             if (_pending.TryGetValue(e.Key, out var p))
             {
                 _pending[e.Key] = p = (p.Endpoint, p.First, p.Seen + 1);
-                if (p.Seen >= min && (!_reported.TryGetValue(e.Remote, out var last) || at - last >= Cooldown))
+                if (p.Seen >= min && stuck.Count < MaxReported && (!_reported.TryGetValue(e.Remote, out var last) || at - last >= Cooldown))
                 {
                     _reported[e.Remote] = at;
                     stuck.Add((e, p.First));
@@ -78,7 +78,7 @@ public sealed class IntentWatcher(int ownPid, Func<int, string?> processName)
         }
         foreach (var k in _pending.Keys.Where(k => !seen.Contains(k)).ToList()) _pending.Remove(k);
         foreach (var k in _reported.Where(kv => at - kv.Value >= Cooldown).Select(kv => kv.Key).ToList()) _reported.Remove(k);
-        return stuck.Take(MaxReported).ToList();
+        return stuck;
     }
 
     /// <summary>Filters the TCP table: not our own process, not loopback, only SYN_SENT-like states.</summary>

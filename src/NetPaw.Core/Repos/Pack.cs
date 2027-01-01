@@ -66,6 +66,10 @@ public static class PackJson
     public static Pack Parse(string json)
     {
         var node = JsonNode.Parse(json) ?? throw new JsonException("empty pack");
+        // The model ignores case, the signature is over "entries" exactly: with both "entries" and "Entries" in the file the signed list and
+        // the used list could differ. No valid pack has a top-level key twice.
+        if (node is JsonObject root && root.GroupBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1) is { } twice)
+            throw new JsonException($"the pack has the key '{twice.Key}' more than once (ignoring case)");
         var pack = node.Deserialize<Pack>(Options) ?? throw new JsonException("empty pack");
         pack.RawEntries = node["entries"] as JsonArray;
         return pack;
