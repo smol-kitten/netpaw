@@ -111,9 +111,9 @@ public class PolicyEnforcementTests
         Assert.DoesNotContain("managed", userFile); // JsonIgnore on Managed/Source
     }
 
-    /// <summary>t-a959f7: every <see cref="Policy.Keys"/> value can be set from the GPO template and the Intune script,
-    /// and every ADMX policy has its ADML text. A new key added to Policy.Keys alone fails here. The Tier.* values are
-    /// not checked here: the ADMX exposes 12 of them (docs/policy.md).</summary>
+    /// <summary>t-a959f7, t-79eef6: every <see cref="Policy.Keys"/> value and every <c>Tier.&lt;Intent&gt;</c> value (all
+    /// intents but Status) can be set from the GPO template and the Intune script, and every ADMX policy has its ADML
+    /// text. A new key or intent added to the code alone fails here.</summary>
     [Fact]
     public void Every_policy_key_is_in_the_admx_the_adml_and_the_intune_script()
     {
@@ -124,10 +124,15 @@ public class PolicyEnforcementTests
         var admx = File.ReadAllText(Path.Combine(root, "deploy", "gpo", "NetPaw.admx"));
         var adml = File.ReadAllText(Path.Combine(root, "deploy", "gpo", "en-US", "NetPaw.adml"));
         var intune = File.ReadAllText(Path.Combine(root, "deploy", "intune", "Set-NetPawPolicy.ps1"));
-        foreach (var key in Policy.Keys)
+        // The names the script really sets or removes: its foreach list, not the commented examples (review of #174).
+        var loop = System.Text.RegularExpressions.Regex.Match(intune, @"foreach \(\$name in ([^)]*)\)");
+        Assert.True(loop.Success, "no 'foreach ($name in ...)' list in Set-NetPawPolicy.ps1");
+        var names = System.Text.RegularExpressions.Regex.Matches(loop.Groups[1].Value, "'([^']+)'").Select(x => x.Groups[1].Value).ToHashSet();
+        var tierKeys = Enum.GetValues<NetPaw.Ipc.PolicyIntent>().Where(i => i != NetPaw.Ipc.PolicyIntent.Status).Select(i => "Tier." + i);
+        foreach (var key in Policy.Keys.Concat(tierKeys))
         {
             Assert.True(admx.Contains($"valueName=\"{key}\""), $"{key} is not in NetPaw.admx");
-            Assert.True(intune.Contains($"'{key}'"), $"{key} is not in the name list of Set-NetPawPolicy.ps1");
+            Assert.True(names.Contains(key), $"{key} is not in the name list of Set-NetPawPolicy.ps1");
         }
         var policies = System.Text.RegularExpressions.Regex.Matches(admx, "<policy ([^>]*)>");
         Assert.True(policies.Count >= Policy.Keys.Length, $"only {policies.Count} policies found in NetPaw.admx");

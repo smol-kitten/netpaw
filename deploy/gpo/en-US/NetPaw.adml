@@ -68,6 +68,12 @@
       <string id="Tier_VirtualUnlock_Help">Lowest caller tier allowed to target a virtual (non-host-facing) adapter through the NetPaw service. Not configured: the default (NetworkConfigOperators). The floor for this action is Network Configuration Operators; a lower setting is raised to it.</string>
       <string id="Tier_InstallUpdate">Minimum tier to install an update from CatWinget</string>
       <string id="Tier_InstallUpdate_Help">Lowest caller tier allowed to have the NetPaw service install a verified update from CatWinget. Not configured: the default (Admin). Network Configuration Operators is the floor: a policy cannot open installs to standard users.</string>
+      <string id="Tier_Capture">Minimum tier to listen for LLDP/CDP neighbours</string>
+      <string id="Tier_Capture_Help">Lowest caller tier allowed to have the NetPaw service run a short pktmon capture that listens for LLDP and CDP announcements from the switch (a fixed filter, no other traffic). Not configured: the default (StandardUser). "Allow packet capture (LLDP/CDP via pktmon)" still turns the capture off for everyone.</string>
+      <string id="Tier_RevertLastApply">Minimum tier to revert the last apply</string>
+      <string id="Tier_RevertLastApply_Help">Lowest caller tier allowed to have the NetPaw service restore the adapter state from before the last apply. Not configured: the default (StandardUser).</string>
+      <string id="Tier_ConfirmApply">Minimum tier to keep a change in a commit-confirm window</string>
+      <string id="Tier_ConfirmApply_Help">Lowest caller tier allowed to keep a change that runs in a commit-confirm window ("Minimum commit-confirm window"). The service also requires the tier that the change itself needed. Example: set this to Network Configuration Operators, so standard users may still apply a profile, but only an operator or an administrator can keep it, and the service reverts the change of a standard user when the window ends. Not configured: the default (StandardUser).</string>
     </stringTable>
     <presentationTable>
       <presentation id="WorkAdapter"><textBox refId="WorkAdapter"><label>Adapter name:</label></textBox></presentation>
@@ -86,6 +92,9 @@
       <presentation id="Tier_SetMtu"><dropdownList refId="Tier_SetMtu">Minimum tier:</dropdownList></presentation>
       <presentation id="Tier_InstallUpdate"><dropdownList refId="Tier_InstallUpdate">Minimum tier:</dropdownList></presentation>
       <presentation id="Tier_VirtualUnlock"><dropdownList refId="Tier_VirtualUnlock">Minimum tier:</dropdownList></presentation>
+      <presentation id="Tier_Capture"><dropdownList refId="Tier_Capture">Minimum tier:</dropdownList></presentation>
+      <presentation id="Tier_RevertLastApply"><dropdownList refId="Tier_RevertLastApply">Minimum tier:</dropdownList></presentation>
+      <presentation id="Tier_ConfirmApply"><dropdownList refId="Tier_ConfirmApply">Minimum tier:</dropdownList></presentation>
     </presentationTable>
   </resources>
 </policyDefinitionResources>

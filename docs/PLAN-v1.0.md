@@ -87,7 +87,9 @@ operator verifies each rc before the final tag; the orchestrator gives the tag O
   Ships behind a setting, OFF by default; a policy may enable it (operator decision 2026-10-16). (L)
 - G5 target adapters by GUID/LUID + MAC in intents and profiles; alias display-only; protocol v2, v1 kept
   readable. (L)
-- G9 full: RegNotifyChangeKeyValue + policy source in the audit line. (M)
+- G9 full: a policy change is logged within 30 s without a request (the service tick re-reads it; every
+  request reads it anyway) + policy source in the audit line. (M) Changed 2026-12-29 (orchestrator judgment,
+  m-27086): no RegNotifyChangeKeyValue thread.
 - G15 standard-user update path: decide service-side verified install vs "updates need an admin"; plan
   page first. (M/L)
 - G16 uninstall cleanup: document what stays (profiles.d, service state) and clean the update cache. (S)

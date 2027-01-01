@@ -118,6 +118,9 @@ Copy `deploy/gpo/NetPaw.admx` to `%SystemRoot%\PolicyDefinitions\` (or the centr
 
 ### Script (no ADMX)
 `deploy/intune/Set-NetPawPolicy.ps1` writes the registry values directly; edit the hashtable, deploy as an Intune platform script (SYSTEM). Same for any RMM.
+A key that is not in the hashtable is removed, so the script is the single source of truth. **Tiers are the
+exception**: a `Tier.*` value is removed only when the hashtable sets it to `$null`. A tier set by
+hand or by GPO stays, and the script lists it in its output.
 
 ## Checklist for a locked-down fleet
 

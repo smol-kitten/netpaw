@@ -33,8 +33,10 @@ everyone; tiers decide **who**. A call must satisfy both.
 
 Set per-intent overrides under `HKLM\Software\Policies\NetPaw`, one string value per intent named
 `Tier.<Intent>` = `StandardUser` | `NetworkConfigOperators` | `Admin`. The service reads `Tier.<Intent>` for
-every intent. The ADMX in `deploy/gpo/` has a setting for 12 of them. `Tier.Status`, `Tier.Capture`,
-`Tier.RevertLastApply` and `Tier.ConfirmApply` are not in the ADMX yet: set them as registry string values.
+every intent. The ADMX in `deploy/gpo/` and `deploy/intune/Set-NetPawPolicy.ps1` have a setting for every
+intent except `Tier.Status` (status is never refused). `Tier.ConfirmApply` decides who may keep a change in a
+commit-confirm window: set it to NetworkConfigOperators, and a standard user may still apply, but the change is
+reverted when the window ends unless an operator or an administrator keeps it.
 An override may **tighten or loosen** an intent, within a hard floor:
 
 - **VirtualUnlock floor = NetworkConfigOperators.** A policy may raise it to Admin but never lower it below NCO.
@@ -53,6 +55,9 @@ last-known-good policy (or, with none, the defaults) applies — a newer policy 
 The last policy that read cleanly is cached to a SYSTEM/Administrators-only file in the service store. If the
 policy later becomes unreadable or invalid (access denied, a bad tier value), the service uses that
 **last-known-good** cache — so a tightening an admin applied is not silently lost — and writes a warn audit line.
+The reason and the fallback are each logged once per change, not on every read: the service re-reads the policy
+every 30 s, and a policy that stays broken writes only one reminder line per hour (`policy still unreadable or
+invalid (<reason>); still using …`) until it changes or reads cleanly again.
 On a first run with no cache, it falls back to the default table. This fallback never collapses to a blanket
 deny — it reverts to the last-known-good or default tiers. (An administrator may still deliberately tighten an
 intent, including Renew, up to Admin via policy; "never deny-all" is about the unreadable-policy fallback, not a
@@ -63,7 +68,9 @@ the required tier came from: `via=policy` (the live machine policy), `via=cache`
 the policy is unreadable or invalid now), `via=default` (no override for this intent), or `via=floor(... asked X)`
 (an override below the intent's floor, raised to the floor). The first request that sees a new or changed policy
 logs it once: `policy loaded: {...}` or `policy changed: {old} -> {new}`. No policy (no `Tier.*` value) logs
-nothing, and the first policy with a value after that logs `policy loaded`.
+nothing, and the first policy with a value after that logs `policy loaded`. Every request reads the policy, so
+a change applies at once. The service also re-reads it every 30 s, so the change is logged even when no request
+comes.
 The apply line names the adapter by alias and interface index (0.17, G5), the id is in the request and the
 journal, never on a command line:
 
