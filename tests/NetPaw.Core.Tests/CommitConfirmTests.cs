@@ -543,6 +543,15 @@ public class CommitConfirmTests
         Assert.True(Send(Tier.NetworkConfigOperators).Ok);
     }
 
+    [Fact]
+    public void A_reach_that_changes_nothing_is_answered_on_a_virtual_adapter_too()
+    {
+        var r = new Rig();
+        r.Nics.Current = Fx.Nic("Ethernet", "Hyper-V NAT", physical: false, addrs: ["172.20.0.1/20"]);
+        var resp = r.Handler.Handle(new ServiceRequest(ServiceProtocol.Version, RequestKind.Reach) { Adapter = "Ethernet", Target = "172.20.0.1" }, "PC\\carl (session 4)", Tier.StandardUser);
+        Assert.True(resp.Ok, resp.Error); Assert.Empty(r.Runner.Ran);
+    }
+
     /// <summary>A download that runs a callback where a real one would wait for the network.</summary>
     sealed class SlowDownload(Action during) : NetPaw.Updates.IUpdateEnvironment
     {

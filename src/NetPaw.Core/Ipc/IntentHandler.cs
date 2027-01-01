@@ -249,8 +249,8 @@ public sealed class IntentHandler(NetPawService svc, string journalDirectory, Ac
         if (!ProfileGuard.IsIPv4OrPrefix(r.Target)) throw new Rejected("reach target must be an IPv4 address or a.b.c.d/n");
         var adapter = Adapter(r);
         var d = svc.ResolveReach(r.Target!, adapter);
-        Target(adapter, d.Profile, caller, callerTier, overrides);
         var (plan, _) = svc.Reach(d, adapter, dryRun: true, r.ReplacePrimary);
+        if (!plan.IsEmpty) Target(adapter, d.Profile, caller, callerTier, overrides);   // an address that is already reachable changes nothing
         return Journaled(plan, caller, () => svc.Reach(d, adapter, dryRun: false, r.ReplacePrimary).Outcome, confirm, replacesWindow: true);
     }
 
