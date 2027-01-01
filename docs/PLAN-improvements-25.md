@@ -54,8 +54,9 @@ the cleanup lands. then run the security-model items against it in plan order (G
    into `NetPaw.Core/Ui/*`. test the tooltip text and the QuickPanel read-only post-pass.
 9. Docblocks: `autodoc.py` drafts for the 80 % undocumented symbols, reviewed by file. target ≥ 60 %.
    Check: `symbols.py lint` count.
-10. G16 (S): document what uninstall keeps. `RemoveFolder` for `%LOCALAPPDATA%\NetPaw\updates`.
-    verify-windows: the cache folder is gone after `/x`.
+10. G16 (S): document what uninstall keeps. **Done:** docs/ENTERPRISE.md "What uninstall keeps". No
+    `RemoveFolder` for `%LOCALAPPDATA%\NetPaw\updates`: a per-machine MSI cannot reach each user's profile, and
+    an uninstall never deletes data (orchestrator judgment 2026-12-29, m-27086).
 11. G10 docs: the GPO/Intune root-distribution recipe and the SmartScreen note in `docs/signed-release.md`.
 12. G11 step 2, one PR or measurement each, started only after the orchestrator's cleanup-done
     message id is recorded on t-f7c79c: 12a bridge `vmbr-nptest`, 12b pool `netpaw-harness`, 12c the
@@ -69,8 +70,9 @@ the cleanup lands. then run the security-model items against it in plan order (G
 15. Harness in CI: n4 job `verify-vm` runs nightly inside the G11 window (02:30–07:00 Berlin, per
     PLAN-G11a, outside PawCheck's 00:30–02:30). It reports RESULT lines as the job summary, no artifact
     upload (storage cap).
-16. G9 full, two PRs: 16a `RegNotifyChangeKeyValue` policy reload. 16b policy source in the audit
-    line. Harness test: a registry change is applied within 5 s without restart.
+16. G9 full, two PRs: 16a policy reload: every request reads the policy, and the service tick re-reads it
+    every 30 s so a change is logged without a request (changed 2026-12-29, m-27086: no
+    `RegNotifyChangeKeyValue` thread). 16b policy source in the audit line (#170).
 17. G5 design page (one PR): adapter identity by `NetCfgInstanceId` + MAC, protocol v2 with v1
     readable. Orchestrator review before any code.
 18. G5 code, two PRs: 18a `ServiceRequest.AdapterId` + resolver prefers id over alias. 18b alias

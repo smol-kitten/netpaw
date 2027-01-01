@@ -557,11 +557,40 @@ public sealed class IntentHandler(NetPawService svc, string journalDirectory, Ac
     /// liveness); a window left in "reverting" by a crash is reverted once more. Never throws. Skips the tick while a change holds the gate.</summary>
     public void Tick()
     {
+        CheckPolicy();   // G9: outside the gate, so a long change does not delay the policy log line
         if (!_gate.TryEnter()) return;
         try { TickLocked(); }
         catch (Exception ex) { log("commit-confirm tick failed: " + ex.Message); }   // broad on purpose: a timer callback must never take the service down
         finally { _gate.Exit(); }
     }
+
+    /// <summary>G9 (t-e38207): how often <see cref="Tick"/> re-reads the machine policy, so a policy change is logged
+    /// within this time even when no request comes. Requests still read the policy themselves, every time.</summary>
+    public static readonly TimeSpan PolicyCheckPeriod = TimeSpan.FromSeconds(30);
+    long _nextPolicyCheckMs = long.MinValue;   // on Monotonic, so a wall-clock change cannot stop the checks
+
+    /// <summary>Re-reads the tier policy once per <see cref="PolicyCheckPeriod"/>. PolicyTiers logs a change once,
+    /// under its own lock, so a check that overlaps a request logs nothing twice. Never throws.</summary>
+    void CheckPolicy()
+    {
+        var now = Monotonic();
+        if (now < Interlocked.Read(ref _nextPolicyCheckMs)) return;
+        Interlocked.Exchange(ref _nextPolicyCheckMs, now + (long)PolicyCheckPeriod.TotalMilliseconds);
+        try { _policy.Resolve(); _lastCheckError = null; }
+        catch (Exception ex)   // broad on purpose, as in Tick
+        {
+            // Once per distinct error plus one reminder per hour, not once per check: a source that keeps throwing
+            // must not fill the log.
+            if (ex.Message != _lastCheckError || now - _lastCheckErrorMs >= (long)PolicyTiers.FallbackReminder.TotalMilliseconds)
+            {
+                log("policy check failed: " + ex.Message);
+                _lastCheckErrorMs = now;
+            }
+            _lastCheckError = ex.Message;
+        }
+    }
+    string? _lastCheckError;   // only the timer thread reads and writes these two
+    long _lastCheckErrorMs;
 
     void TickLocked()
     {
