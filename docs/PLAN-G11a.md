@@ -183,6 +183,7 @@ the step-2 PR.
 5. Measure the Step 0 table. Put the numbers here.
 6. G11 (t-d31af0): add the security cases as code (pipe DACL, squat, filtered-token admin, remote pipe,
    oversized JSON, junction in profiles.d) and the upgrade/rollback cases. Wire a nightly n4 job.
+   Design: [DESIGN-G11-e2e-harness.md](DESIGN-G11-e2e-harness.md) (what runs where, what the operator must give).
 
 ## Verification
 
