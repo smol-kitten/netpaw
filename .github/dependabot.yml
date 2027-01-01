@@ -16,7 +16,7 @@ updates:
       majors:
         update-types: ["major"]
   - package-ecosystem: "nuget"
-    directories: ["/src/NetPaw.Core", "/src/NetPaw.Tray", "/src/NetPaw.Cli", "/tests/NetPaw.Core.Tests"]
+    directories: ["/src/NetPaw.Core", "/src/NetPaw.Tray", "/src/NetPaw.Cli", "/src/NetPaw.Service", "/tests/NetPaw.Core.Tests"]
     schedule:
       interval: "weekly"
       day: "monday"

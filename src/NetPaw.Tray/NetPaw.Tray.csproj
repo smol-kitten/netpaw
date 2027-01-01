@@ -14,6 +14,9 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <ApplicationIcon>netpaw.ico</ApplicationIcon>
     <PublishSingleFile>true</PublishSingleFile>
+    <!-- Windows only: with a fixed runtime the SDK adds no build host to the lock file (Directory.Build.props). -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
     <!-- Self-contained builds carry the whole runtime; compressing the bundle roughly halves the exe. Framework-dependent builds are tiny either way. -->
     <EnableCompressionInSingleFile Condition="'$(SelfContained)' == 'true'">true</EnableCompressionInSingleFile>
     <SelfContained>false</SelfContained>

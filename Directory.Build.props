@@ -3,9 +3,17 @@
        Deterministic is the SDK default; it is stated here so a project cannot turn it off by accident.
        ContinuousIntegrationBuild maps the build paths in the PDBs and the embedded paths to stable ones;
        it is on only in CI (GitHub Actions sets GITHUB_ACTIONS=true), so local debugging keeps real paths.
-       global.json pins the SDK feature band (11.0.1xx, at least 11.0.101). NuGet lock files are step 2. -->
+       global.json pins the SDK feature band (11.0.1xx, at least 11.0.101).
+       Step 2 (t-82ea30): each project commits packages.lock.json, and CI restores in locked mode, so a package
+       version or content hash that is not in the lock file stops the build. After a package change, run
+       `dotnet restore` with the option force-evaluate in that project and in the projects that use it, and commit the files. -->
   <PropertyGroup>
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="'$(GITHUB_ACTIONS)' == 'true' and '$(RestoreLockedMode)' == ''">true</RestoreLockedMode>
+    <!-- CI publishes with -r win-x64, so every lock file holds that runtime's graph. The single-file programs say more in their
+         own project: the SDK adds the build host's runtime to a restore without -r, and both restores must fit one lock file (NU1004). -->
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
   </PropertyGroup>
 </Project>
