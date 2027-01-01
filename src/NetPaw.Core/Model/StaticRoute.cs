@@ -16,7 +16,8 @@ public sealed record StaticRoute(string Destination, int PrefixLength, string? G
     {
         route = null!;
         var parts = text.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length == 0 || !IpMath.TryParseCidr(parts[0], out var dest)) return false;
+        // Keyword and value come in pairs: "10.0.0.0/8 192.168.1.1" (no "via") must not become an on-link route without its gateway.
+        if (parts.Length % 2 == 0 || !IpMath.TryParseCidr(parts[0], out var dest)) return false;
         string? gw = null; int? metric = null;
         for (var i = 1; i + 1 < parts.Length; i += 2)
         {

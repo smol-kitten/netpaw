@@ -103,7 +103,8 @@ public static class PathDiagnosis
             var steps = new List<DiagStep>();
             void Add(string check, bool? ok, string detail) { var s = new DiagStep(src.Address, check, ok, detail); steps.Add(s); progress?.Report(s); }
             var onLink = src.Contains(target);
-            var route = MatchRoute(routes, target);
+            // Windows sends a source-bound packet out of the source's own interface: another adapter's route counts only when this one has none.
+            var route = MatchRoute(routes.Where(x => x.InterfaceIndex == adapter.Index), target) ?? MatchRoute(routes, target);
             var gw = onLink ? null : route?.Gateway;
             var hasRoute = onLink || route is not null;
             var gwOnSubnet = onLink || (gw is not null && src.Contains(gw)) || (route is { Gateway: null } && route.InterfaceIndex == adapter.Index);

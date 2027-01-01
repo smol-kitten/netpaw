@@ -34,7 +34,7 @@ sealed class SettingsForm : Form
         var adapter = new Theme.DarkComboBox();
         adapter.Items.Add("(auto-detect)");
         foreach (var a in app.Service.GetAdapters()) adapter.Items.Add(a.Name);
-        adapter.SelectedIndex = s.WorkAdapter is null ? 0 : Math.Max(0, adapter.Items.IndexOf(s.WorkAdapter));
+        AdapterCombo.Select(adapter, s.WorkAdapter);
         var hotkey = new TextBox { Text = s.PanelHotkey };
         var infoHotkey = new TextBox { Text = s.InfoHotkey };
         var confirm = new CheckBox { Text = "show the command plan before applying", Checked = s.ConfirmBeforeApply, AutoSize = true };
@@ -249,7 +249,7 @@ sealed class SettingsForm : Form
             if (_saveExport?.Invoke() is { } exportErr) { err.Text = exportErr; return; }
             if (telemetry is not null) { s.TelemetryEnabled = telemetry.Checked; }
             TelemetryHost.Refresh(app.Service);
-            if (!pol.IsSet("WorkAdapter")) s.WorkAdapter = adapter.SelectedIndex <= 0 ? null : (string)adapter.SelectedItem!;
+            if (!pol.IsSet("WorkAdapter")) s.WorkAdapter = AdapterCombo.Selected(adapter);
             if (!pol.IsSet("PanelHotkey")) s.PanelHotkey = hk.ToString();
             if (!pol.IsSet("ConfirmBeforeApply")) s.ConfirmBeforeApply = confirm.Checked;
             s.UpdateCheck = updates.Checked;

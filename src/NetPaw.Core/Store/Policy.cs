@@ -9,6 +9,8 @@ public interface IPolicySource
     string? GetString(string name);
     int? GetInt(string name);
     string[]? GetMulti(string name);
+    /// <summary>The value exists, whatever its type.</summary>
+    bool Has(string name);
 }
 
 /// <summary>What an organisation may pin or deny. Every Allow* defaults to true; null means "not set by policy".</summary>
@@ -36,6 +38,8 @@ public sealed record Policy(
     public static readonly Policy None = new(null, null, null, [], true, true, true, true, true, true, true, true, true, true, true, true, true, null, new HashSet<string>());
     public bool IsSet(string key) => SetKeys.Contains(key);
     public bool Any => SetKeys.Count > 0;
+    /// <summary>Values that are present but not usable (a word where a number belongs). An Allow* among them counts as 0.</summary>
+    public IReadOnlyList<string> Invalid { get; init; } = [];
 
     public const string KeyPath = @"SOFTWARE\Policies\NetPaw";
     public static readonly string[] Keys = ["WorkAdapter", "PanelHotkey", "ConfirmBeforeApply", "RepoUrls", "AllowUserProfiles", "AllowUserRepos", "AllowReach", "AllowTempAddresses", "AllowDhcp", "AllowUnsignedRepos", "AllowTelemetry", "AllowAutoSwitch", "AllowScan", "AllowCapture", "AllowUpdateCheck", "AllowIntentWatch", "AllowCatWingetUpdate", "CommitConfirmMinSeconds"];
@@ -47,12 +51,15 @@ public static class PolicyReader
     {
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string? S(string k) { var v = src.GetString(k); if (v is not null) set.Add(k); return v; }
-        bool? B(string k) { var v = src.GetInt(k); if (v is null) return null; set.Add(k); return v != 0; }
-        bool Allow(string k) => B(k) ?? true;
-        int? I(string k) { var v = src.GetInt(k); if (v is not null) set.Add(k); return v; }
+        var invalid = new List<string>();
+        int? N(string k) { var v = src.GetInt(k); if (v is not null) set.Add(k); else if (src.Has(k)) invalid.Add(k); return v; }
+        bool? B(string k) => N(k) is { } v ? v != 0 : null;
+        // Someone set this value to restrict something. A value that cannot be read as a number must not read as "allowed".
+        bool Allow(string k) { var v = B(k); if (v is null && invalid.Contains(k)) { set.Add(k); return false; } return v ?? true; }
+        int? I(string k) => N(k);
         var urls = src.GetMulti("RepoUrls"); if (urls is not null) set.Add("RepoUrls");
         return new Policy(S("WorkAdapter"), S("PanelHotkey"), B("ConfirmBeforeApply"), urls?.Where(u => !string.IsNullOrWhiteSpace(u)).ToList() ?? [],
-            Allow("AllowUserProfiles"), Allow("AllowUserRepos"), Allow("AllowReach"), Allow("AllowTempAddresses"), Allow("AllowDhcp"), Allow("AllowUnsignedRepos"), Allow("AllowTelemetry"), Allow("AllowAutoSwitch"), Allow("AllowScan"), Allow("AllowCapture"), Allow("AllowUpdateCheck"), Allow("AllowIntentWatch"), Allow("AllowCatWingetUpdate"), I("CommitConfirmMinSeconds"), set);
+            Allow("AllowUserProfiles"), Allow("AllowUserRepos"), Allow("AllowReach"), Allow("AllowTempAddresses"), Allow("AllowDhcp"), Allow("AllowUnsignedRepos"), Allow("AllowTelemetry"), Allow("AllowAutoSwitch"), Allow("AllowScan"), Allow("AllowCapture"), Allow("AllowUpdateCheck"), Allow("AllowIntentWatch"), Allow("AllowCatWingetUpdate"), I("CommitConfirmMinSeconds"), set) { Invalid = invalid };
     }
 
     public static Policy ReadMachine() => OperatingSystem.IsWindows() ? Read(new RegistryPolicySource()) : Policy.None;
@@ -69,6 +76,7 @@ public sealed class RegistryPolicySource : IPolicySource
     }
     public string? GetString(string name) => Get(name) as string;
     public int? GetInt(string name) => Get(name) switch { int i => i, string s when int.TryParse(s, out var i) => i, _ => null };
+    public bool Has(string name) => Get(name) is not null;
     public string[]? GetMulti(string name) => Get(name) switch { string[] a => a, string s => s.Split(['\n', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), _ => null };
 }
 
@@ -76,5 +84,6 @@ public sealed class DictionaryPolicySource(IDictionary<string, object> values) :
 {
     public string? GetString(string name) => values.TryGetValue(name, out var v) ? v as string : null;
     public int? GetInt(string name) => values.TryGetValue(name, out var v) ? v switch { int i => i, bool b => b ? 1 : 0, _ => null } : null;
+    public bool Has(string name) => values.ContainsKey(name);
     public string[]? GetMulti(string name) => values.TryGetValue(name, out var v) ? v as string[] : null;
 }

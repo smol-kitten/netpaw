@@ -150,3 +150,22 @@ Still open:
   template (tracked separately).
 - **Exit criterion** (PLAN-v1.0 M3, "a simulated connectivity loss reverts within the timer on the VM"):
   not met until 20b runs.
+
+## Changes after step 2 (2027-01-01)
+
+- **The pre-state of a window is the last confirmed state.** A second apply inside a window used to take its snapshot from
+  the unconfirmed change, so the revert went back to that change. A new window now carries the pre-state of the window it replaces.
+- **An armed window ends only when the new change succeeded.** A refused or failed second apply leaves it armed, with its own
+  deadline. A new window needs at least the confirm tier of the one it replaces.
+- **The window is on disk before the first command.** A crash or a power cut during the apply or its verification now ends in
+  a revert at the next start. The full time still counts from the end of the apply.
+- **A restart gives a window at most its full length again**, also when the wall clock was set back.
+- **A guarded change that failed halfway keeps its window.** When no command succeeded, nothing is armed, as before.
+- **A revert by hand inside a window goes to the window's pre-state**, not to the snapshot of a later apply or renew.
+- **A change without a window needs the confirm tier of the window it would replace.** An added address replaces nothing.
+- **An adapter that is not present does not use up the revert attempts.** The revert runs when the adapter is back. Requests for an
+  adapter that is being reverted are refused until the revert is done.
+- **The service's own revert to DHCP does not ask AllowDhcp**: it restores what was there.
+- Still open: a static adapter without any address (a cable that is out) cannot be restored, so its window ends in "revert-failed".
+- **A revert with failed steps keeps the good snapshot** for RevertLastApply, as a revert that throws already did.
+- **InstallUpdate does not hold the change gate while it downloads**, so the revert clock runs on.

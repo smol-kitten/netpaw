@@ -64,6 +64,7 @@ public sealed class NetPawService
     {
         Policy = _policyReader();
         Settings = Store.LoadSettings();
+        foreach (var k in Policy.Invalid) Store.Log($"policy value {k} is not a number" + (k.StartsWith("Allow") ? "; it counts as 0 (not allowed)" : "; it is ignored"));
         Store.MinLevel = Settings.LogLevel;
         if (Policy.WorkAdapter is not null) Settings.WorkAdapter = Policy.WorkAdapter;
         if (Policy.PanelHotkey is not null) Settings.PanelHotkey = Policy.PanelHotkey;
@@ -255,6 +256,7 @@ public sealed class NetPawService
         if (Settings.FlushDns && plan.ChangesDns && !plan.Steps.Any(s => s.Arguments == "/flushdns"))
             plan.Steps.Add(new Step("Flush DNS cache", "ipconfig", "/flushdns", Critical: false));
         var outcome = PlanExecutor.Execute(plan, Runner, Store.Log);
+        if (plan.Steps.Any(s => s.Arguments.Contains("'VlanID'"))) { _vlanCache.Remove(plan.Adapter); Vlan.Forget(plan.Adapter); }   // the cached id is the old one now
         // A full "set address" wipes every address on the adapter, so forget temp addresses we tracked there.
         if (plan.Steps.Any(s => s.Arguments.Contains(" set address ")))
             Store.SaveTemp(Store.LoadTemp().Where(t => !(plan.AdapterId is { Length: > 0 } && t.AdapterId is { Length: > 0 }
@@ -432,7 +434,15 @@ public sealed class NetPawService
 
     /// <summary>The (addTemp, removeTemp) pair RouterFinder and AutoSwitcher take, backed by the ledger; work runs off the caller's thread.</summary>
     public (Func<IpAddr, CancellationToken, Task<bool>> Add, Func<IpAddr, CancellationToken, Task> Remove) Borrower(AdapterInfo live, bool allowLeaseDrop = false, int settleMs = 300) =>
-        (async (addr, ct) => { var ok = await Task.Run(() => Borrow(live, addr, allowLeaseDrop), ct); if (ok) await Task.Delay(settleMs, ct); return ok; },
+        (async (addr, ct) =>
+         {
+             var ok = await Task.Run(() => Borrow(live, addr, allowLeaseDrop), ct);
+             if (!ok) return false;
+             // A cancel here throws before the caller reaches the try/finally that returns the address, so return it here.
+             try { await Task.Delay(settleMs, ct); }
+             catch (OperationCanceledException) { await Task.Run(() => Return(live.Name, addr), CancellationToken.None); throw; }
+             return true;
+         },
          (addr, _) => Task.Run(() => Return(live.Name, addr)));
 
     /// <summary>True when a borrow on this adapter would have to replace a working DHCP lease (ask the user first).</summary>
@@ -458,10 +468,17 @@ public sealed class NetPawService
         return last;
     }
 
-    /// <summary>Snapshot the adapter's live configuration into a profile.</summary>
+    /// <summary>Snapshot the adapter's live configuration into a profile the user keeps; needs the UserProfiles capability.</summary>
     public Profile Capture(string name, AdapterInfo adapter)
     {
         Require(Capability.UserProfiles);
+        return Snapshot(name, adapter);
+    }
+
+    /// <summary>The adapter's live configuration in memory, to go back to it later (scan, auto-switch undo). Nothing is saved, so no
+    /// capability is needed: a machine with managed profiles only can still scan and auto-switch.</summary>
+    public Profile Snapshot(string name, AdapterInfo adapter)
+    {
         var p = new Profile { Name = name, Adapter = adapter.Name, AdapterId = adapter.Id, AdapterMac = adapter.Mac, Dhcp = adapter.Dhcp };
         if (!adapter.Dhcp)
         {

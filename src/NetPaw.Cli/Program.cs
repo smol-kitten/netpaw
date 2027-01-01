@@ -8,6 +8,7 @@ using NetPaw.Reach;
 using NetPaw.Repos;
 using NetPaw.Store;
 
+const string ConfirmNeedsService = "--confirm needs the NetPaw service (install the MSI); without it nothing would revert the change";
 const string Usage = """
     netpaw-cli — static-IP profiles for Windows admins (CLI twin of the NetPaw tray)
 
@@ -74,10 +75,16 @@ const string Usage = """
 var argv = args.ToList();
 /// <summary>Consumes a boolean flag from argv (any of the names). True when it was present.</summary>
 bool Flag(params string[] names) { var i = argv.FindIndex(a => names.Contains(a)); if (i < 0) return false; argv.RemoveAt(i); return true; }
-/// <summary>Consumes an option and its value from argv (any of the names). Null when absent or without a value.</summary>
-string? Opt(params string[] names) { var i = argv.FindIndex(a => names.Contains(a)); if (i < 0 || i + 1 >= argv.Count) return null; var v = argv[i + 1]; argv.RemoveRange(i, 2); return v; }
+/// <summary>Consumes an option and its value from argv (any of the names). Null when absent; without a value the program ends with exit code 2.</summary>
+string? Opt(params string[] names)
+{
+    var i = argv.FindIndex(a => names.Contains(a)); if (i < 0) return null;
+    // Never ignored: "apply office --confirm" without the seconds would change the adapter with no automatic revert.
+    if (i + 1 >= argv.Count) { Console.Error.WriteLine($"netpaw: {argv[i]} needs a value"); Environment.Exit(2); }
+    var v = argv[i + 1]; argv.RemoveRange(i, 2); return v;
+}
 
-var dryRun = Flag("-n", "--dry-run");
+var dryRun = argv.FirstOrDefault() == "incidents" ? Flag("--dry-run") : Flag("-n", "--dry-run");   // incidents has its own "-n N"
 var asJson = Flag("--json");
 var replace = Flag("--replace");
 var adapterArg = Opt("-a", "--adapter");
@@ -92,7 +99,7 @@ if (confirmOpt is not null)
 var timeoutOpt = Opt("--timeout");
 var source = Opt("--source");
 var channelOpt = Opt("--channel");
-var checkOnly = Flag("--check");
+var checkOnly = argv.FirstOrDefault() != "arp" && Flag("--check");   // arp has its own --check
 var allowDowngrade = Flag("--allow-downgrade");
 if (argv.Count == 0 || argv[0] is "-h" or "--help" or "help") { Console.WriteLine(Usage); return 0; }
 if (argv[0] is "--version" or "version")
@@ -187,7 +194,7 @@ try
             var request = p.Managed ? ServiceChange.Managed(p.Id, adapter) : ServiceChange.Profile(p, adapter);
             return Run(svc, request.WithConfirm(confirmSeconds), plan, dryRun);
         }
-        case "dhcp": { var a = svc.ResolveAdapter(adapterName); return Run(svc, ServiceChange.Dhcp(a).WithConfirm(confirmSeconds), ApplyPlanner.PlanDhcp(a), dryRun); }
+        case "dhcp": { var a = svc.ResolveAdapter(adapterName); svc.Require(Capability.Dhcp); return Run(svc, ServiceChange.Dhcp(a).WithConfirm(confirmSeconds), ApplyPlanner.PlanDhcp(a), dryRun); }
         case "revert":
         {
             // The pre-apply snapshot lives in the service's store; there is no in-process equivalent.
@@ -204,7 +211,7 @@ try
             Console.WriteLine($"kept: {kept.Title} on {kept.Adapter} stays; the service will not revert it");
             return 0;
         }
-        case "renew": { var a = svc.ResolveAdapter(adapterName); return Run(svc, ServiceChange.Renew(a), NetPaw.Connectivity.Advisor.PlanRenew(a), dryRun); }
+        case "renew": { var a = svc.ResolveAdapter(adapterName); svc.Require(Capability.Dhcp); return Run(svc, ServiceChange.Renew(a), NetPaw.Connectivity.Advisor.PlanRenew(a), dryRun); }
         case "release": { var a = svc.ResolveAdapter(adapterName); return Run(svc, ServiceChange.Release(a), NetPaw.Connectivity.Advisor.PlanRelease(a), dryRun); }
         case "reset": { var a = svc.ResolveAdapter(adapterName); return Run(svc, ServiceChange.ResetAdapter(a), ApplyPlanner.PlanResetAdapter(a), dryRun); }
         case "prefer": { var all = svc.GetAdapters(); var a = svc.ResolveAdapter(adapterName, all); return Run(svc, ServiceChange.Prefer(a), NetPaw.Connectivity.Advisor.PlanPrefer(a, all), dryRun); }
@@ -313,7 +320,8 @@ try
             if (d.Kind is ReachKind.Invalid) return 2;
             if (d.Kind is ReachKind.AlreadyReachable) return 0;
             if (!dryRun && OperatingSystem.IsWindows() && ServiceChange.ServiceAnswers())
-                return ReportChange(ServiceChange.Send(ServiceChange.Reach(d.Target, adapter, replace ? true : null).WithConfirm(confirmSeconds)));
+                return ReportChange(ServiceChange.Send(ServiceChange.For(d, adapter, replace || !svc.Settings.ReachAsSecondary).WithConfirm(confirmSeconds)));
+            if (!dryRun && confirmSeconds is > 0) return Fail(ConfirmNeedsService);
             var (plan, outcome) = svc.Reach(d, adapter, dryRun, replace ? true : null);
             return Report(plan, outcome, dryRun);
         }
@@ -334,7 +342,8 @@ try
                 Console.WriteLine(d.Explanation);
                 if (d.Kind is ReachKind.AlreadyReachable) return 0;
                 if (!dryRun && OperatingSystem.IsWindows() && ServiceChange.ServiceAnswers())
-                    return ReportChange(ServiceChange.Send(ServiceChange.Reach(d.Target, adapter, replace ? true : null).WithConfirm(confirmSeconds)));
+                    return ReportChange(ServiceChange.Send(ServiceChange.For(d, adapter, replace || !svc.Settings.ReachAsSecondary).WithConfirm(confirmSeconds)));
+                if (!dryRun && confirmSeconds is > 0) return Fail(ConfirmNeedsService);
                 var (plan, outcome) = svc.ApplyPreset(hit, adapter, dryRun, replace ? true : null);
                 return Report(plan, outcome, dryRun);
             }
@@ -358,6 +367,13 @@ try
             return 0;
         case "clear-temp":
         {
+            // The service keeps its own list (a reach through it); this process keeps the one of an elevated or portable run. Clear both.
+            var viaService = 0;
+            if (OperatingSystem.IsWindows() && ServiceChange.ServiceAnswers())
+            {
+                viaService = ReportChange(ServiceChange.Send(ServiceChange.ClearTemp()));
+                if (svc.TempAddresses.Count == 0 || viaService != 0) return viaService;
+            }
             var o = svc.ClearTemp();
             Console.WriteLine(o is null ? "nothing to clear" : o.Success ? "cleared" : "some removals failed — see log");
             return o is null || o.Success ? 0 : 1;
@@ -368,7 +384,7 @@ try
             var adapter = svc.ResolveAdapter(argv[1]);
             var v = svc.Vlan.Query(adapter.Name);
             if (argv.Count == 2) { Console.WriteLine(v.Capable ? $"{adapter.Name}: VLAN id {v.VlanId?.ToString() ?? "?"} (driver exposes VlanID)" : $"{adapter.Name}: driver exposes no VlanID property — cannot tag from the OS side{(v.Source is null ? "" : "; " + v.Source)}"); return v.Capable ? 0 : 3; }
-            if (!v.Capable) return Fail($"{adapter.Name} is not VLAN capable");
+            if (!v.Capable) { Fail($"{adapter.Name} is not VLAN capable"); return 3; }
             if (!int.TryParse(argv[2], out var id) || id is < 0 or > 4094) return Fail("VLAN id must be 0..4094");
             var plan = new ApplyPlan { Title = $"vlan {id}", Adapter = adapter.Name };
             plan.Steps.Add(ApplyPlanner.VlanStep(adapter.Name, id));
@@ -483,12 +499,12 @@ try
             var adapter = svc.ResolveAdapter(adapterName);
             svc.Require(Capability.Scan);
             if (!IsElevated()) return Fail("scan applies profiles; run from an elevated prompt");
-            var original = svc.Capture("scan-original", adapter);
+            var original = svc.Snapshot("scan-original", adapter);
             var checks = new NetPaw.Connectivity.CheckSettings { Enabled = true, InternetTargets = svc.Settings.Checks.InternetTargets, DnsCheckHost = svc.Settings.Checks.DnsCheckHost };
             var checker = new NetPaw.Connectivity.ConnectivityChecker(new NetPaw.Connectivity.NetworkProbe());
             var scanner = new NetPaw.Scan.NetworkScanner(async (p, ct) =>
             {
-                svc.Apply(svc.PlanProfile(p, adapter));
+                if (!svc.Apply(svc.PlanProfile(p, adapter)).Success) return NetPaw.Connectivity.Snapshot.NotApplied(adapter);   // not applied: nothing to measure
                 var deadline = DateTime.UtcNow.AddSeconds(p.Dhcp ? 12 : 2); NetPaw.Adapters.AdapterInfo live;
                 do { await Task.Delay(1000, ct); live = svc.GetAdapters().First(a => a.Name == adapter.Name); }
                 while (DateTime.UtcNow < deadline && (!live.Up || live.Addresses.All(a => a.Address.StartsWith("169.254."))));
@@ -681,7 +697,7 @@ static int Run(NetPawService svc, ServiceRequest request, ApplyPlan plan, bool d
     if (OperatingSystem.IsWindows() && ServiceChange.ServiceAnswers())
         return ReportChange(ServiceChange.Send(request));
     // G4: the window lives in the service; an in-process apply could not revert on its own, so it is refused rather than silently unguarded.
-    if (request.ConfirmSeconds is > 0) return Fail("--confirm needs the NetPaw service (install the MSI); without it nothing would revert the change");
+    if (request.ConfirmSeconds is > 0) return Fail(ConfirmNeedsService);
     if (OperatingSystem.IsWindows() && !IsElevated())
         return Fail("changing adapter settings needs the NetPaw service (install the MSI) or an elevated prompt (run as Administrator)");
     return Report(plan, svc.ApplyAndVerify(plan), dryRun);
@@ -700,7 +716,7 @@ static int RunLocal(NetPawService svc, ApplyPlan plan, bool dryRun)
 /// <summary>Prints a service-side ChangeResult (warnings, steps, verify diffs) and maps it to the exit code.</summary>
 static int ReportChange(ChangeResult result)
 {
-    if (result.Report is not { } rep) return Fail(result.Error ?? "the NetPaw service did not answer");
+    if (result.Report is not { } rep) { var code = Fail(result.Error ?? "the NetPaw service did not answer"); return result.DeniedByPolicy ? 4 : code; }
     foreach (var w in rep.Warnings) Console.WriteLine("warn: " + w);
     if (rep.Steps.Count == 0) { Console.WriteLine("(nothing to do)"); return 0; }
     foreach (var s in rep.Steps)

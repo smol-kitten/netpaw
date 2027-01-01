@@ -35,7 +35,7 @@ public class CommitConfirmTests
         public Rig(Dictionary<string, object>? storePolicy = null, Dictionary<PolicyIntent, Tier>? tiers = null) => Handler = NewHandler(settleMs: 0, storePolicy, tiers);
 
         /// <summary>A second handler on the same folder = the service restarted.</summary>
-        public IntentHandler NewHandler(int settleMs = 0, Dictionary<string, object>? storePolicy = null, Dictionary<PolicyIntent, Tier>? tiers = null)
+        public IntentHandler NewHandler(int settleMs = 0, Dictionary<string, object>? storePolicy = null, Dictionary<PolicyIntent, Tier>? tiers = null, NetPaw.Updates.UpdateInstaller? installer = null)
         {
             // the adapter is on DHCP before every apply, so the revert of a static profile is one DHCP plan: "set address ... source=dhcp"
             // plus the DNS step (#145: both are always issued); Reverts counts the address step, one per revert
@@ -43,7 +43,7 @@ public class CommitConfirmTests
             var svc = new NetPawService(new JsonStore(Path.Combine(Dir, "service")), Nics, new FakeVlan(false), Runner,
                 new MachineStore(Path.Combine(Dir, "profiles.d")), () => PolicyReader.Read(new DictionaryPolicySource(storePolicy ?? [])));
             var policy = tiers is null ? null : new PolicyTiers(new TierSource(tiers), Path.Combine(Dir, "service", "policy.cache.json"), Log.Add);
-            return new IntentHandler(svc, Path.Combine(Dir, "service"), Log.Add, settleMs: settleMs, policy: policy, liveness: Live) { Clock = () => Now, Monotonic = () => Mono };
+            return new IntentHandler(svc, Path.Combine(Dir, "service"), Log.Add, settleMs: settleMs, policy: policy, liveness: Live, installer: installer) { Clock = () => Now, Monotonic = () => Mono };
         }
 
         public ServiceResponse Apply(int? confirm = 30, Tier tier = Tier.StandardUser, string? gw = "192.168.1.1", bool dns = true, string caller = "PC\\anna (session 2)")
@@ -417,5 +417,284 @@ public class CommitConfirmTests
         Assert.True(r.Armed);
         r.Handler.Tick();
         Assert.Equal(1, r.Reverts); Assert.False(r.Armed);
+    }
+
+    /// <summary>The adapter after the rig's own apply: static on the lab address (the fake runner changes nothing by itself).</summary>
+    static AdapterInfo Applied() => Fx.Adapter(dhcp: false, addrs: ["192.168.1.50/24"], gw: "192.168.1.1");
+
+    [Fact]
+    public void A_second_apply_inside_the_window_still_reverts_to_the_state_before_the_first()
+    {
+        var r = new Rig();                                      // on DHCP
+        Assert.True(r.Apply(30).Ok);
+        r.Nics.Current = Applied();                             // the unconfirmed change is live
+        Assert.True(r.Apply(30).Ok);                            // "apply" clicked twice
+        Assert.Equal(30, r.Handler.ArmedWindow()!.SecondsLeft);
+        r.Ticks(16);
+        Assert.Equal(1, r.Reverts); Assert.False(r.Armed);      // back to DHCP, not to the unconfirmed static address
+    }
+
+    [Fact]
+    public void A_refused_second_apply_keeps_the_first_window()
+    {
+        // The pre-state carried over from the window is DHCP, so make the refusal come from a failing precondition of the new request instead.
+        var r = new Rig();
+        Assert.True(r.Apply(30).Ok);
+        r.Nics.Current = Applied();
+        var bad = r.Handler.Handle(new ServiceRequest(ServiceProtocol.Version, RequestKind.ApplyProfile) { Profile = Fx.Static("x", "not-an-ip", "192.168.1.51/24"), ConfirmSeconds = 30 }, "PC\\anna (session 2)", Tier.StandardUser);
+        Assert.False(bad.Ok); Assert.True(r.Armed);
+        r.Ticks(16); Assert.Equal(1, r.Reverts);
+    }
+
+    [Fact]
+    public void A_managed_only_machine_can_replace_its_own_window_without_losing_the_revert()
+    {
+        // AllowUserProfiles=false: the unconfirmed state is static and could not be restored, but the window's own pre-state (DHCP) can.
+        var dir = new Rig(storePolicy: new() { ["AllowUserProfiles"] = false });
+        dir.Nics.Current = Fx.Adapter(dhcp: true, gw: "192.168.1.1");
+        Assert.True(dir.Send(RequestKind.Dhcp, Tier.NetworkConfigOperators, confirm: 30).Ok);
+        dir.Nics.Current = Applied();
+        var again = dir.Send(RequestKind.Dhcp, Tier.NetworkConfigOperators, confirm: 30);
+        Assert.True(again.Ok, again.Error); Assert.True(dir.Armed);
+    }
+
+    [Fact]
+    public void A_failed_second_apply_leaves_the_first_window_armed_with_its_own_deadline()
+    {
+        var r = new Rig();
+        Assert.True(r.Apply(30).Ok);
+        r.Nics.Current = Applied(); r.Ticks(5);                 // 10 s later
+        r.Runner.FailContaining = "source=static";
+        var second = r.Apply(60);
+        Assert.False(second.Ok); Assert.Contains("the earlier window ('lab') is still armed", second.Apply!.ConfirmNotArmed);
+        Assert.Equal(20, r.Handler.ArmedWindow()!.SecondsLeft);
+        r.Ticks(11);
+        Assert.Equal(1, r.Reverts);
+    }
+
+    [Fact]
+    public void A_second_apply_cannot_lower_the_tier_that_may_confirm()
+    {
+        var r = new Rig(tiers: new() { [PolicyIntent.Dhcp] = Tier.NetworkConfigOperators });
+        Assert.True(r.Send(RequestKind.Dhcp, Tier.NetworkConfigOperators, confirm: 30).Ok);
+        Assert.True(r.Apply(30).Ok);                            // a standard user applies a profile over it
+        Assert.Contains("needs tier NetworkConfigOperators", r.Confirm(Tier.StandardUser).Error);
+    }
+
+    [Fact]
+    public void The_window_is_on_disk_before_the_first_command_so_a_crash_mid_apply_still_reverts()
+    {
+        var r = new Rig();
+        string? atFirstStep = null;
+        r.Runner.ThrowOn = _ => { atFirstStep ??= File.Exists(r.Handler.PendingPath) ? File.ReadAllText(r.Handler.PendingPath) : ""; return null; };
+        Assert.True(r.Apply(30).Ok);
+        Assert.Contains("\"lab\"", atFirstStep);
+        r.Runner.ThrowOn = null;
+        File.WriteAllText(r.Handler.PendingPath, atFirstStep);  // what a power cut at the first command leaves
+        r.Now = r.Now.AddSeconds(45);
+        r.Handler = r.NewHandler(); r.Handler.Interrupted();
+        Assert.Equal(1, r.Reverts); Assert.False(r.Armed);
+    }
+
+    [Fact]
+    public void The_window_counts_from_the_end_of_the_apply()
+    {
+        var r = new Rig();
+        r.Runner.ThrowOn = _ => { r.Now = r.Now.AddSeconds(4); r.Mono += 4000; return null; };   // slow netsh
+        Assert.True(r.Apply(5).Ok);
+        Assert.Equal(5, r.Handler.ArmedWindow()!.SecondsLeft);
+    }
+
+    [Fact]
+    public void A_revert_with_failed_steps_keeps_the_good_snapshot_for_a_revert_by_hand()
+    {
+        var r = new Rig();
+        Assert.True(r.Apply(30).Ok);
+        r.Nics.Current = Applied();
+        r.Runner.FailContaining = "source=dhcp";
+        r.Ticks(16);
+        Assert.Equal("revert-failed", r.Handler.LastWindow()!.Outcome);
+        Assert.True(r.Handler.LastApply()!.Before.Dhcp);        // the state before the change, not the change itself
+    }
+
+    [Fact]
+    public void A_clock_set_back_across_a_restart_does_not_stretch_the_window()
+    {
+        var r = new Rig();
+        Assert.True(r.Apply(60).Ok);
+        r.Now = r.Now.AddHours(-2);
+        r.Handler = r.NewHandler(); r.Handler.Interrupted();
+        Assert.InRange(r.Handler.ArmedWindow()!.SecondsLeft, 1, 60);
+        r.Handler = r.NewHandler(); r.Handler.Interrupted();    // and a second restart does not either
+        Assert.InRange(r.Handler.ArmedWindow()!.SecondsLeft, 1, 60);
+        r.Ticks(31); Assert.Equal(1, r.Reverts);
+    }
+
+    [Theory]
+    [InlineData(RequestKind.Dhcp)]
+    [InlineData(RequestKind.Reach)]
+    public void A_standard_user_cannot_rewrite_a_virtual_adapter_without_a_profile(RequestKind kind)
+    {
+        var r = new Rig();
+        r.Nics.Current = Fx.Nic("Ethernet", "WireGuard Tunnel", physical: false, addrs: ["10.8.0.2/24"]);
+        ServiceResponse Send(Tier t) => r.Handler.Handle(new ServiceRequest(ServiceProtocol.Version, kind) { Adapter = "Ethernet", Target = "10.9.0.1" }, "PC\\carl (session 4)", t);
+        var no = Send(Tier.StandardUser);
+        Assert.False(no.Ok); Assert.Contains("is a virtual adapter", no.Error); Assert.Empty(r.Runner.Ran);
+        Assert.True(Send(Tier.NetworkConfigOperators).Ok);
+    }
+
+    [Fact]
+    public void A_reach_that_changes_nothing_is_answered_on_a_virtual_adapter_too()
+    {
+        var r = new Rig();
+        r.Nics.Current = Fx.Nic("Ethernet", "Hyper-V NAT", physical: false, addrs: ["172.20.0.1/20"]);
+        var resp = r.Handler.Handle(new ServiceRequest(ServiceProtocol.Version, RequestKind.Reach) { Adapter = "Ethernet", Target = "172.20.0.1" }, "PC\\carl (session 4)", Tier.StandardUser);
+        Assert.True(resp.Ok, resp.Error); Assert.Empty(r.Runner.Ran);
+    }
+
+    /// <summary>A download that runs a callback where a real one would wait for the network.</summary>
+    sealed class SlowDownload(Action during) : NetPaw.Updates.IUpdateEnvironment
+    {
+        public (string? Dir, string Reason) EnsureDownloadDir() => (null, "not reached");
+        public Task<NetPaw.Updates.HttpAnswer> Get(string url, CancellationToken ct) { during(); return Task.FromResult(new NetPaw.Updates.HttpAnswer(404, null, [])); }
+        public (int? Pid, string Reason) StartInstaller(string msiPath, string logPath) => (null, "not reached");
+        public IReadOnlyCollection<System.Security.Cryptography.X509Certificates.X509Certificate2> PinnedRoots => [];
+        public IReadOnlyCollection<System.Security.Cryptography.X509Certificates.X509Certificate2>? Intermediates => null;
+    }
+
+    [Fact]
+    public void An_update_download_does_not_stop_the_revert_clock_or_the_status()
+    {
+        var r = new Rig(); var ticked = false;
+        void During()
+        {
+            r.Now = r.Now.AddSeconds(31); r.Mono += 31_000;
+            // The service timer and a Status request come on other threads: with the change gate held the tick skips and the status waits.
+            Assert.True(Task.Run(r.Handler.Tick).Wait(TimeSpan.FromSeconds(10)));
+            Assert.True(Task.Run(() => r.Handler.ArmedWindow()).Wait(TimeSpan.FromSeconds(10)));
+            ticked = true;
+        }
+        r.Handler = r.NewHandler(installer: new NetPaw.Updates.UpdateInstaller(new SlowDownload(During), new Version(0, 1, 0), r.Log.Add));
+        Assert.True(r.Apply(30).Ok);
+        r.Handler.Handle(ServiceChange.InstallUpdate(), "PC\\admin (session 1)", Tier.Admin);
+        Assert.True(ticked); Assert.Equal(1, r.Reverts); Assert.False(r.Armed);
+    }
+
+    [Theory]
+    [InlineData("""[{"name":"HQ","dhcp":true,"dns":null}]""")]
+    [InlineData("""[{"name":"HQ","dhcp":true,"addresses":null}]""")]
+    [InlineData("""[{"name":"HQ","dhcp":true,"routes":[null]}]""")]
+    [InlineData("""[{"name":null,"dhcp":true}]""")]
+    [InlineData("[null]")]
+    public void A_null_in_a_managed_profile_file_skips_that_profile_only(string json)
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        File.WriteAllText(Path.Combine(dir, "a.json"), json);
+        File.WriteAllText(Path.Combine(dir, "b.json"), """[{"name":"good","dhcp":true}]""");
+        var store = new MachineStore(dir);
+        Assert.Equal("good", Assert.Single(store.Load()).Name);
+        Assert.Single(store.Errors, e => e.StartsWith("a.json") && e.Contains("null"));
+    }
+
+    // ---- second review round (2027-01-01) ----
+
+    [Fact]
+    public void A_revert_by_hand_after_a_second_apply_goes_back_to_the_confirmed_state()
+    {
+        var r = new Rig();
+        Assert.True(r.Apply(30).Ok); r.Nics.Current = Applied(); Assert.True(r.Apply(30).Ok);
+        var rev = r.Handler.Handle(new ServiceRequest(ServiceProtocol.Version, RequestKind.RevertLastApply), "PC\\anna (session 2)", Tier.StandardUser);
+        Assert.True(rev.Ok, rev.Error); Assert.Equal(1, r.Reverts); Assert.False(r.Armed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_guarded_change_that_fails_halfway_is_still_reverted(bool throws)
+    {
+        // static -> DHCP: the address step works, the (critical) DNS step does not
+        var r = new Rig(); r.Nics.Current = Applied(); var n = 0;
+        if (throws) r.Runner.ThrowOn = _ => ++n == 2 ? new InvalidOperationException("tool gone") : null;
+        else r.Runner.FailContaining = "dnsservers";
+        var resp = r.Send(RequestKind.Dhcp, confirm: 30);
+        Assert.False(resp.Ok); Assert.True(r.Armed);
+        r.Runner.ThrowOn = null; r.Runner.FailContaining = null; r.Nics.Current = Fx.Adapter(dhcp: true); r.Runner.Ran.Clear();
+        r.Ticks(16);
+        Assert.Contains(r.Runner.Ran, s => s.Arguments.Contains("source=static") && s.Arguments.Contains("192.168.1.50")); Assert.False(r.Armed);
+    }
+
+    [Fact]
+    public void A_journal_that_cannot_be_read_at_start_does_not_cost_the_revert()
+    {
+        var r = new Rig();
+        Assert.True(r.Apply(30).Ok); r.Now = r.Now.AddSeconds(45);
+        File.WriteAllText(r.Handler.JournalPath, "{}");
+        r.Handler = r.NewHandler();
+        using (var held = new FileStream(r.Handler.JournalPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            r.Handler.Interrupted();
+        Assert.Equal(1, r.Reverts); Assert.False(r.Armed);
+    }
+
+    [Fact]
+    public void A_journal_that_cannot_be_written_leaves_no_window_behind()
+    {
+        var r = new Rig();
+        Directory.CreateDirectory(r.Handler.JournalPath);        // a folder in the way: the write throws before any command
+        Assert.ThrowsAny<Exception>(() => r.Apply(30));
+        Assert.Empty(r.Runner.Ran); Assert.False(r.Armed);
+    }
+
+    [Fact]
+    public void A_request_on_an_adapter_that_is_being_reverted_is_refused_and_the_revert_goes_on()
+    {
+        var r = new Rig();
+        Assert.True(r.Apply(30).Ok); r.Nics.Current = Applied();
+        r.Runner.ThrowOn = _ => new IOException("busy"); r.Ticks(16);   // the first attempt throws: "reverting" stays on disk
+        r.Runner.ThrowOn = null;
+        var again = r.Apply(30);
+        Assert.False(again.Ok); Assert.Contains("the service is reverting 'lab'", again.Error);
+        r.Ticks(1); Assert.Equal(1, r.Reverts); Assert.False(r.Armed);
+    }
+
+    [Fact]
+    public void A_caller_who_may_not_confirm_cannot_end_the_window_with_a_plain_apply()
+    {
+        var r = new Rig(tiers: new() { [PolicyIntent.ConfirmApply] = Tier.NetworkConfigOperators });
+        Assert.True(r.Apply(30).Ok); r.Nics.Current = Applied();
+        var plain = r.Apply(confirm: null);
+        Assert.False(plain.Ok); Assert.Contains("waits for a confirm by tier NetworkConfigOperators", plain.Error); Assert.True(r.Armed);
+        // an added address is fine and keeps the window
+        var add = r.Handler.Handle(new ServiceRequest(ServiceProtocol.Version, RequestKind.Reach) { Target = "10.9.0.1/24", ReplacePrimary = false }, "PC\\carl (session 4)", Tier.StandardUser);
+        Assert.True(add.Ok, add.Error); Assert.True(r.Armed);
+        r.Ticks(16); Assert.Equal(1, r.Reverts);
+    }
+
+    [Fact]
+    public void An_absent_adapter_keeps_its_revert_until_it_is_back()
+    {
+        var r = new Rig();
+        Assert.True(r.Apply(30).Ok);
+        r.Nics.Current = Fx.Adapter("Wi-Fi", dhcp: true);        // the dock is unplugged
+        r.Ticks(40);
+        Assert.Equal(0, r.Reverts); Assert.True(r.Armed);
+        Assert.Single(r.Log, l => l.Contains("is not present"));
+        r.Nics.Current = Applied(); r.Ticks(1);
+        Assert.Equal(1, r.Reverts); Assert.False(r.Armed);
+    }
+
+    [Fact]
+    public void The_own_revert_to_dhcp_works_with_AllowDhcp_off()
+    {
+        var r = new Rig(storePolicy: new() { ["AllowDhcp"] = false });
+        Assert.True(r.Apply(30).Ok); r.Nics.Current = Applied();
+        r.Ticks(16); Assert.Equal(1, r.Reverts); Assert.False(r.Armed);
+    }
+
+    [Fact]
+    public void An_allow_value_that_is_not_a_number_denies_and_is_named()
+    {
+        var p = PolicyReader.Read(new DictionaryPolicySource(new Dictionary<string, object> { ["AllowUserProfiles"] = "false", ["AllowReach"] = 1, ["CommitConfirmMinSeconds"] = "soon" }));
+        Assert.False(p.AllowUserProfiles); Assert.True(p.AllowReach); Assert.True(p.AllowScan); Assert.Null(p.CommitConfirmMinSeconds);
+        Assert.Equal(["AllowUserProfiles", "CommitConfirmMinSeconds"], p.Invalid);
     }
 }

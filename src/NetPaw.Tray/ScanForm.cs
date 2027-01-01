@@ -75,7 +75,7 @@ sealed class ScanForm : Form
     {
         if (_cts is not null) { _cts.Cancel(); return; }
         Fill();
-        _original ??= _app.Service.Capture("scan-original", _adapter);
+        _original ??= _app.Service.Snapshot("scan-original", _adapter);
         _cts = new CancellationTokenSource();
         _start.Text = "Cancel"; _first.Enabled = _all.Enabled = _dhcp.Enabled = _repos.Enabled = false; _keep.Enabled = false;
         var checks = new CheckSettings { Enabled = true, InternetTargets = _app.Service.Settings.Checks.InternetTargets, DnsCheckHost = _app.Service.Settings.Checks.DnsCheckHost, TimeoutMs = 1000 };
@@ -83,7 +83,9 @@ sealed class ScanForm : Form
         var scanner = new NetworkScanner(async (p, ct) =>
         {
             var plan = _app.Service.PlanProfile(p, _adapter);
-            await Task.Run(() => _app.Service.Apply(plan), ct);
+            var outcome = await Task.Run(() => _app.Service.Apply(plan), ct);
+            // A candidate that did not go on must not be measured: the numbers would be those of the configuration before it.
+            if (!outcome.Success) return Snapshot.NotApplied(_adapter);
             // Static settles in ~2 s; DHCP needs a lease — poll up to 12 s for an address.
             var deadline = DateTime.UtcNow.AddSeconds(p.Dhcp ? 12 : 2);
             AdapterInfo live;

@@ -52,7 +52,7 @@ sealed class MainForm : Form
             if (e.KeyCode == Keys.F1) { _app.ShowHelp(HelpTopics[Math.Max(0, _nav.SelectedIndex)]); e.Handled = true; }
         };
         _app.Status += (text, _) => { if (IsHandleCreated) BeginInvoke(() => _status.Text = text); };
-        FormClosing += (_, e) => { SaveState(); if (!_closingForReal) { e.Cancel = true; Hide(); } };
+        FormClosing += (_, e) => { SaveState(); if (!_closingForReal && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }   /* a sign-out, a restart and the installer must be able to close it */ };
         Load += (_, _) => { Native.Dress(this); RestoreState(); };
     }
 

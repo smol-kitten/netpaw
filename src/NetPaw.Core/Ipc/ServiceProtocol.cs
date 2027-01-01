@@ -204,10 +204,24 @@ public sealed record ChangeResult(bool Ok, string? Error, ApplyReport? Report)
 {
     /// <summary>The result when no path can run the change (no service, not elevated).</summary>
     public static ChangeResult Unreachable(string why) => new(false, why, null);
+    /// <summary>The service refused because of a machine policy (a capability, not a tier).</summary>
+    public bool DeniedByPolicy => Error?.StartsWith("denied by policy: ", StringComparison.Ordinal) == true;
 }
 
 public static class ServiceChange
 {
+    /// <summary>The request that makes the service do what the caller's own decision says and what the user was shown. The service
+    /// resolves a bare target with its own store (no user profiles, no synced repositories, default settings), so a profile goes
+    /// as the profile, an address with its prefix, and the secondary/replace choice always explicitly.</summary>
+    /// <param name="replace">The caller's effective choice (its flag, else its "add a secondary" setting).</param>
+    public static ServiceRequest For(NetPaw.Reach.ReachDecision d, Adapters.AdapterInfo adapter, bool replace) => d switch
+    {
+        { Kind: NetPaw.Reach.ReachKind.UseProfile, Profile: { Managed: true } m } => Managed(m.Id, adapter),
+        { Kind: NetPaw.Reach.ReachKind.UseProfile, Profile: { } p } => Profile(p, adapter),
+        { Address: { } a } => Reach($"{d.Target}/{a.PrefixLength}", adapter, replace),
+        _ => Reach(d.Target, adapter, replace),
+    };
+
     /// <summary>Send one change request and flatten the answer. Synchronous: callers are UI handlers and the
     /// existing CLI path, both of which block. A null response (no service / refused / squatter) becomes Ok=false
     /// with the reason, never an exception.</summary>

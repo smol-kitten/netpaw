@@ -9,6 +9,8 @@ public interface IVlanProvider
 {
     /// <summary>VLAN state of one adapter: whether the driver supports tagging and the current id, if set.</summary>
     VlanInfo Query(string adapterName);
+    /// <summary>Drops a cached answer after the id was changed; a provider without a cache does nothing.</summary>
+    void Forget(string adapterName) { }
 }
 
 /// <summary>
@@ -63,6 +65,8 @@ public sealed class RegistryVlanProvider(Func<string, string?> adapterIdByName, 
         var info = id is null ? null : (reader ?? ReadRegistry)(id);
         return info ?? fallback.Query(adapterName);
     }
+
+    public void Forget(string adapterName) => fallback.Forget(adapterName);
 
     const string ClassKey = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}";
 

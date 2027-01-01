@@ -27,18 +27,25 @@ sealed class NetPawWindowsService : ServiceBase
 
     public NetPawWindowsService() { ServiceName = "NetPaw"; CanStop = true; CanShutdown = true; }
 
+    /// <summary>Writes one Application log entry and never throws: a full log set to "do not overwrite" must not stop a revert or the service.</summary>
+    static void Event(string message, EventLogEntryType type)
+    {
+        try { EventLog.WriteEntry(Source, message, type); }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or ArgumentException or System.Security.SecurityException) { }
+    }
+
     protected override void OnStart(string[] args)
     {
         if (!EventLog.SourceExists(Source)) EventLog.CreateEventSource(Source, "Application");
         SetRecoveryActions();
-        Action<string> log = msg => EventLog.WriteEntry(Source, msg, EventLogEntryType.Information);
+        Action<string> log = msg => Event(msg, EventLogEntryType.Information);
         log("service token: " + TokenInfo.Describe());   // the token in use, not the SCM config: privileges + service SID
         IntentHandler? intents = null;
         try { intents = Startup.Intents(log); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             // Without its store the service still answers Status (so the tray can say what is wrong) but changes nothing.
-            EventLog.WriteEntry(Source, "service store unavailable, change requests disabled: " + ex.Message, EventLogEntryType.Error);
+            Event("service store unavailable, change requests disabled: " + ex.Message, EventLogEntryType.Error);
         }
         var server = new PipeServer(log, intents);
         // G4: the commit-confirm clock. Tick() returns at once with no window armed, skips a tick while a change runs and never throws.
@@ -50,7 +57,7 @@ sealed class NetPawWindowsService : ServiceBase
             {
                 // A dead listener must not leave a "running" service behind: stop with exit code 1; failureflag 1
                 // (SetRecoveryActions) makes the SCM treat that as a failure and restart it.
-                EventLog.WriteEntry(Source, "pipe server failed: " + ex, EventLogEntryType.Error);
+                Event("pipe server failed: " + ex, EventLogEntryType.Error);
                 ExitCode = 1;
                 Stop();
             }
@@ -83,11 +90,11 @@ sealed class NetPawWindowsService : ServiceBase
                 using var p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "sc.exe"), args)
                     { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
                 var output = p.StandardOutput.ReadToEndAsync();
-                if (!p.WaitForExit(10_000) || p.ExitCode != 0) EventLog.WriteEntry(Source, $"could not set the service recovery ({args}): {output.Result.Trim()}", EventLogEntryType.Warning);
+                if (!p.WaitForExit(10_000) || p.ExitCode != 0) Event($"could not set the service recovery ({args}): {output.Result.Trim()}", EventLogEntryType.Warning);
             }
             catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
             {
-                EventLog.WriteEntry(Source, $"could not set the service recovery ({args}): {ex.Message}", EventLogEntryType.Warning);
+                Event($"could not set the service recovery ({args}): {ex.Message}", EventLogEntryType.Warning);
             }
         }
     }
