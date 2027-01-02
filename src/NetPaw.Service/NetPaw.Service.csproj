@@ -10,6 +10,8 @@
     <NoWarn>$(NoWarn);CA1416</NoWarn>
     <ApplicationIcon>../NetPaw.Tray/netpaw.ico</ApplicationIcon>
     <PublishSingleFile>true</PublishSingleFile>
+    <!-- linux-x64: the CI build host; without it the lock file does not fit both restores (Directory.Build.props). -->
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
     <EnableCompressionInSingleFile Condition="'$(SelfContained)' == 'true'">true</EnableCompressionInSingleFile>
     <SelfContained>false</SelfContained>
   </PropertyGroup>
