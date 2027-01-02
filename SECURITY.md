@@ -9,8 +9,9 @@ Do not open a public issue for a security problem. You get an acknowledgement wi
 
 | Version | Supported |
 |---|---|
-| 0.14.x | Yes |
-| 0.13.3 | Security fixes until 0.15.0 ships |
+| 0.15.x | Yes |
+| 0.14.x | Security fixes until 0.16.0 ships |
+| 0.13.3 | No |
 | < 0.13.3 | No — removed from the releases page; a local user could gain administrator rights through a planted profile. Update. |
 
 ## Fix targets

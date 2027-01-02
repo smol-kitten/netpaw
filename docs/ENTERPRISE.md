@@ -132,3 +132,35 @@ RepoUrls          = https://intranet.example/netpaw/index.json|kid1:BASE64KEY
 AllowUserRepos    = 0
 AllowUnsignedRepos= 0
 ```
+
+## 4. Audit log
+
+The NetPaw service writes its audit lines to the Windows **Application** event log, source **`NetPaw`**. Normal
+lines are *Information*. A service start that cannot use its store, a pipe server failure, or a failed service
+recovery setting is *Error* or *Warning*. Filter with
+`Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='NetPaw'}` or forward the source with your
+SIEM agent. The tray and the CLI write nothing here.
+
+One line per event. The lines you search for most:
+
+| Line starts with | When |
+|---|---|
+| `<Kind> from <user> (session <N>): ok` or `: <error>` | every request on the pipe, after it is answered. `invalid from ...` = the line was not a valid request (for example a refused protocol version) |
+| `tier decision: user=<who> tier=<caller tier> intent=<intent> required=<tier> via=<source> -> allow` or `-> DENY` | every change request. `via=` is `policy`, `cache` (last-known-good), `default` or `floor(<source> asked <tier>)` (`docs/policy.md`) |
+| `<plan title> on <adapter> for <caller>: ok` or `: FAILED` | a change ran. ` (verify: ...)` lists what differs after the apply |
+| `request refused: ` | no complete request within 10 s, or a read error on the pipe |
+| `remote client refused: ` | a pipe client from another machine |
+| `revert to the pre-apply state for <caller>: undoing '<title>' on <adapter>` | Revert last apply |
+| `armed commit-confirm: <N> s on <adapter> for <caller>` | a commit-confirm window started |
+| `commit-confirm confirmed by <caller>: '<title>' on <adapter> stays` | the change was kept |
+| `commit-confirm <reason>: reverting '<title>' on <adapter>` then `... reverted` | the service reverted on its own. `<reason>` is `timeout`, `liveness` or `interrupted` |
+| `commit-confirm <reason>: revert of '<title>' on <adapter> FAILED` | the automatic revert failed (it retries, then gives up and keeps the snapshot) |
+| `re-armed commit-confirm: <N> s left on <adapter>` | the service restarted inside a window |
+| `interrupted apply found at start: <title> on <adapter> by <caller>; kept as interrupted-<time>.json` | the service stopped during a change (`docs/RECOVERY.md`) |
+| `policy loaded: {...}`, `policy changed: {old} -> {new}` | the first request that sees a new or changed policy |
+| `policy invalid: <reason>`, `policy unreadable or invalid; using the last-known-good cached policy` | a bad or unreadable policy |
+| `listen: <N> s on <adapter> for <caller>` | an LLDP/CDP capture through the service |
+| `update: requested by <caller>` | Update from CatWinget |
+
+The exact text can change between releases. A script that parses the lines should match the start of the line
+and the `key=value` fields, not the whole sentence.
