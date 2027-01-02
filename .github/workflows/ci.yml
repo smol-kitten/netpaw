@@ -422,6 +422,20 @@ jobs:
           $want = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-32-556', 'S-1-5-4', 'S-1-5-80-1980658030-2288844445-358357802-3596226333-3204242621') | Sort-Object
           if (Compare-Object $allow $want) { throw "pipe allows $($allow -join ','), expected $($want -join ',')" }
           if (Compare-Object $deny @('S-1-5-2')) { throw "pipe denies $($deny -join ','), expected NETWORK (S-1-5-2) only" }
+          # 1.0 bar (t-00072e): a request line over ServiceProtocol.MaxLine (64 KiB) is refused, and the service keeps answering.
+          $c = New-Object System.IO.Pipes.NamedPipeClientStream '.', 'NetPaw', ([System.IO.Pipes.PipeDirection]::InOut), ([System.IO.Pipes.PipeOptions]::Asynchronous)
+          $c.Connect(3000)
+          $big = [Text.Encoding]::UTF8.GetBytes('{"v":2,"kind":"Status","pad":"' + ('a' * 70000) + '"}' + "`n")
+          $null = $c.WriteAsync($big, 0, $big.Length)   # the service stops reading at the limit, so this write may never complete
+          $rd = (New-Object IO.StreamReader $c).ReadLineAsync()
+          $reply = if ($rd.Wait(15000)) { $rd.Result } else { $null }
+          $c.Dispose()
+          "`noversized request (70 KB line): reply ``$reply``" >> $env:GITHUB_STEP_SUMMARY
+          if ($reply -match '"ok":true') { SvcLog; throw "an oversized request got an ok answer: $reply" }
+          $after = & "$dir\netpaw-cli.exe" service status 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { SvcLog; throw "the service did not answer after an oversized request: $after" }
+          $evBig = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'NetPaw' } -MaxEvents 60 -ErrorAction SilentlyContinue | Where-Object { $_.Message -like 'request refused:*message longer than*' }
+          if (-not $evBig) { SvcLog; throw "an oversized request was not logged as refused ('message longer than'); reply: $reply" }
           # A fresh standard user (Users only) reaches the service through INTERACTIVE and is named correctly.
           $pw = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(18)) + 'a1!'
           $sec = ConvertTo-SecureString $pw -AsPlainText -Force
@@ -435,6 +449,35 @@ jobs:
           $text = (Get-Content $out -Raw) + (Get-Content $err -Raw)
           "`nas standard user nptest (exit $($p.ExitCode)):`n``````n$text``````" >> $env:GITHUB_STEP_SUMMARY
           if ($p.ExitCode -ne 0 -or $text -notmatch 'nptest') { SvcLog; throw "standard user could not reach the service: exit $($p.ExitCode): $text" }
+          # Filtered-token admin (1.0 security tests, t-00072e 3). A member of Administrators in a normal logon with UAC on
+          # holds a filtered token (Administrators deny-only). The service must decide on that token: tier StandardUser, not
+          # Admin (threat model, "Who may do what"). IsInRole is false for a filtered token and needs no localized text.
+          # With UAC off the logon gets a full token: the case cannot be measured here, the summary says so, and the G11
+          # harness covers it.
+          $apw = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(18)) + 'a1!'
+          $asec = ConvertTo-SecureString $apw -AsPlainText -Force
+          New-LocalUser -Name npadm -Password $asec -AccountNeverExpires | Out-Null
+          Add-LocalGroupMember -Group Administrators -Member npadm
+          $acred = New-Object System.Management.Automation.PSCredential ("$env:COMPUTERNAME\npadm", $asec)
+          function AsNpadm([string]$exe, [string[]]$argv) {
+            $o = "$env:PUBLIC\npa-$([guid]::NewGuid().ToString('N')).txt"
+            $q = Start-Process $exe -ArgumentList $argv -Credential $acred -LoadUserProfile -WorkingDirectory $env:PUBLIC -RedirectStandardOutput $o -PassThru
+            if (-not $q.WaitForExit(60000)) { $q.Kill(); throw "$exe as npadm hung" }
+            [pscustomobject]@{ Code = $q.ExitCode; Text = [string](Get-Content $o -Raw) }
+          }
+          # Start-Process joins -ArgumentList without quotes, so the probe goes in a file (as AsNptest does).
+          $tf = "$env:PUBLIC\npa-token.ps1"
+          Set-Content $tf "if ((New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.SecurityIdentifier]'S-1-5-32-544')) { 'FULL' } else { 'FILTERED' }"
+          $tok = (AsNpadm 'pwsh' @('-NoProfile', '-File', $tf)).Text.Trim()
+          $lua = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name EnableLUA -ErrorAction SilentlyContinue).EnableLUA
+          $ast = AsNpadm "$dir\netpaw-cli.exe" @('service', 'status')
+          $tierLine = (($ast.Text -split "`r?`n") | Where-Object { $_ -match '^tier\s' }) -join ''
+          "`nadmin npadm in a normal logon (EnableLUA=$lua): token **$tok**, ``$tierLine`` (exit $($ast.Code))" >> $env:GITHUB_STEP_SUMMARY
+          if ($tok -eq 'FILTERED') {
+            if ($ast.Code -ne 0 -or $tierLine -notmatch 'StandardUser') { SvcLog; throw "a UAC-filtered admin token got '$tierLine' (exit $($ast.Code)), expected StandardUser" }
+          } elseif ($tok -eq 'FULL') { "  -> full admin token (UAC off on this runner): the filtered-token case is not measurable here; G11 harness case." >> $env:GITHUB_STEP_SUMMARY }
+          else { throw "could not read the token of npadm: '$tok'" }
+          Remove-LocalUser -Name npadm
           # PR 2: what a standard user may write, and typed change requests from one, end to end.
           function AsNptest([string]$script) {
             $f = "$env:PUBLIC\np-$([guid]::NewGuid().ToString('N')).ps1"; Set-Content $f $script
@@ -567,6 +610,23 @@ jobs:
           "`nmanaged profiles after a planted user-owned file:`n``````n$listed``````" >> $env:GITHUB_STEP_SUMMARY
           if ($listed -match 'PlantedEvil') { throw "a user-owned planted managed profile was loaded: $listed" }
           Remove-Item $planted -Force
+          # 1.0 bar (t-00072e): a profiles.d that is a junction is not trusted, even when its target and the file in it are
+          # admin-owned (MachineStore.AdminOwnedDir refuses a reparse point). The planted case above covers the owner check.
+          $pd = "$env:ProgramData\NetPaw\profiles.d"; $pdReal = "$env:ProgramData\NetPaw\profiles.d.real"; $tgt = "$env:SystemDrive\npjunc"
+          New-Item -ItemType Directory $tgt -Force | Out-Null
+          '[{ "name": "JunctionEvil", "addresses": [{ "address": "192.0.2.51", "prefixLength": 24 }] }]' | Set-Content "$tgt\j.json"
+          Rename-Item $pd $pdReal
+          cmd /c mklink /J "$pd" "$tgt" | Out-Null
+          try {
+            if (-not ((Get-Item $pd -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "the test junction was not created at $pd" }
+            $listedJ = & "$dir\netpaw-cli.exe" list 2>&1 | Out-String
+            "`nmanaged profiles with profiles.d as a junction:`n``````n$listedJ``````" >> $env:GITHUB_STEP_SUMMARY
+            if ($listedJ -match 'JunctionEvil') { throw "profiles.d as a junction was trusted: $listedJ" }
+          } finally {
+            cmd /c rmdir "$pd" | Out-Null   # removes the junction itself, not its target
+            Rename-Item $pdReal $pd
+            Remove-Item $tgt -Recurse -Force
+          }
           $p = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "uninstall exit $($p.ExitCode)" }
           if (Test-Path "$dir\NetPaw.exe") { throw "NetPaw.exe still present after uninstall" }
